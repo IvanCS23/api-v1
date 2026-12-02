@@ -81,4 +81,14 @@ return [
         'frontend_callback_url' => env('FRONTEND_SOCIAL_CALLBACK_URL'),
     ],
 
+    'mercadopago' => [
+        'access_token' => env('MERCADOPAGO_ACCESS_TOKEN'),
+        'webhook_secret' => env('MERCADOPAGO_WEBHOOK_SECRET'),
+        'base_url' => env('MERCADOPAGO_BASE_URL', 'https://api.mercadopago.com'),
+        'notification_url' => env('MERCADOPAGO_NOTIFICATION_URL'),
+        'back_url' => env('MERCADOPAGO_BACK_URL'),
+        'sandbox' => (bool) env('MERCADOPAGO_SANDBOX', true),
+        'timeout' => (int) env('MERCADOPAGO_TIMEOUT', 15),
+    ],
+
 ];

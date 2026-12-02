@@ -1,0 +1,143 @@
+<?php
+
+namespace App\Http\Controllers\Api;
+
+use App\Exceptions\BillingException;
+use App\Http\Controllers\Controller;
+use App\Models\Order;
+use App\Models\Package;
+use App\Models\Subscription;
+use App\Services\Subscriptions\BillingCalendar;
+use App\Services\Subscriptions\PackagePurchaseService;
+use App\Services\Subscriptions\StampBalanceService;
+use App\Services\Subscriptions\SubscriptionService;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+
+/**
+ * Contratación de paquetes y suscripción anual.
+ *
+ * GET   /api/billing/packages              catálogo
+ * POST  /api/billing/checkout              {package: "basico"|"empresario"|"premium"}
+ * GET   /api/billing/me                    saldo, suscripción y órdenes recientes
+ * PATCH /api/billing/subscription/auto-renew  {enabled: bool}
+ */
+class BillingController extends Controller
+{
+    public function __construct(
+        private readonly PackagePurchaseService $purchases,
+        private readonly SubscriptionService $subscriptions,
+        private readonly StampBalanceService $balance,
+        private readonly BillingCalendar $calendar,
+    ) {}
+
+    public function packages(): JsonResponse
+    {
+        $packages = Package::query()
+            ->with('packageType')
+            ->where('is_active', true)
+            ->orderBy('price')
+            ->get()
+            ->map(fn (Package $package): array => [
+                'code' => $package->code,
+                'name' => $package->name,
+                'type' => $package->packageType?->code,
+                'stamps' => $package->stamps,
+                'unlimited' => $package->isUnlimited(),
+                'price' => (string) $package->price,
+                'currency' => $package->currency,
+                'plan' => $package->plan,
+                'validity_months' => $package->validity_months,
+                'auto_renew' => $package->isSubscription(),
+            ]);
+
+        return response()->json(['data' => $packages]);
+    }
+
+    public function checkout(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'package' => ['required', 'string', 'exists:packages,code'],
+        ]);
+
+        $package = Package::query()->where('code', $data['package'])->firstOrFail();
+
+        try {
+            $result = $this->purchases->checkout($request->user('api'), $package);
+        } catch (BillingException $e) {
+            return $this->error($e);
+        }
+
+        return response()->json($result, 201);
+    }
+
+    public function me(Request $request): JsonResponse
+    {
+        $user = $request->user('api');
+        $subscription = $this->subscriptions->currentFor($user);
+
+        return response()->json([
+            'balance' => $this->balance->summary($user),
+            'subscription' => $subscription ? $this->subscriptionPayload($subscription) : null,
+            'orders' => Order::query()
+                ->with('package')
+                ->where('user_id', $user->id)
+                ->latest('id')
+                ->limit(20)
+                ->get()
+                ->map(fn (Order $order): array => [
+                    'id' => $order->id,
+                    'package' => $order->package?->name,
+                    'kind' => $order->kind->value,
+                    'status' => $order->status->value,
+                    'amount' => (string) $order->amount,
+                    'currency' => $order->currency,
+                    'paid_at' => $order->paid_at?->toIso8601String(),
+                    'created_at' => $order->created_at?->toIso8601String(),
+                ]),
+        ]);
+    }
+
+    public function autoRenew(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'enabled' => ['required', 'boolean'],
+        ]);
+
+        try {
+            $subscription = $this->subscriptions->setAutoRenew($request->user('api'), (bool) $data['enabled']);
+        } catch (BillingException $e) {
+            return $this->error($e);
+        }
+
+        return response()->json(['subscription' => $this->subscriptionPayload($subscription)]);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function subscriptionPayload(Subscription $subscription): array
+    {
+        $deadline = $subscription->end_date
+            ? $this->calendar->autoRenewDeadline($subscription->end_date)
+            : null;
+
+        return [
+            'id' => $subscription->id,
+            'package' => $subscription->package?->name,
+            'status' => $subscription->status?->code,
+            'start_date' => $subscription->start_date?->toDateString(),
+            'end_date' => $subscription->end_date?->toDateString(),
+            'auto_renew' => $subscription->auto_renew,
+            'auto_renew_can_be_disabled_until' => $deadline?->toDateString(),
+        ];
+    }
+
+    private function error(BillingException $e): JsonResponse
+    {
+        return response()->json([
+            'message' => $e->getMessage(),
+            'code' => mb_strtoupper($e->reason),
+        ], $e->status());
+    }
+}

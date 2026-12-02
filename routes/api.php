@@ -2,6 +2,7 @@
 
 use App\Enums\SocialProvider;
 use App\Http\Controllers\Api\AuthController;
+use App\Http\Controllers\Api\BillingController;
 use App\Http\Controllers\Api\ClientController;
 use App\Http\Controllers\Api\CompanyCsdController;
 use App\Http\Controllers\Api\CompanyEmailSettingsController;
@@ -14,6 +15,7 @@ use App\Http\Controllers\Api\InvoiceBusinessActionController;
 use App\Http\Controllers\Api\InvoiceController;
 use App\Http\Controllers\Api\InvoiceItemController;
 use App\Http\Controllers\Api\InvoicePacActionController;
+use App\Http\Controllers\Api\MercadoPagoWebhookController;
 use App\Http\Controllers\Api\MyPasswordController;
 use App\Http\Controllers\Api\PasswordRecoveryController;
 use App\Http\Controllers\Api\PaymentController;
@@ -45,6 +47,10 @@ Route::get('/auth/{provider}/redirect', [SocialLoginController::class, 'redirect
 Route::get('/auth/{provider}/callback', [SocialLoginController::class, 'callback'])
     ->whereIn('provider', SocialProvider::values());
 Route::post('/auth/social/exchange', [SocialLoginController::class, 'exchange'])->middleware('throttle:10,1');
+
+// Webhooks de Mercado Pago: sin autenticación; el controlador valida la firma
+// x-signature y confirma cada recurso consultando la API.
+Route::post('/webhooks/mercadopago', MercadoPagoWebhookController::class)->middleware('throttle:120,1');
 
 // Fase 6.32: recuperación de contraseña por correo, sin sesión.
 Route::post('/password/forgot', [PasswordRecoveryController::class, 'forgot'])->middleware('throttle:password-forgot');
@@ -88,6 +94,13 @@ Route::middleware(['auth:api', 'active', 'password.current', 'throttle:120,1'])-
     // Roles y permisos (catálogo en código, ver RoleService)
     Route::get('/roles', [RoleController::class, 'index']);
     Route::get('/roles/me', [RoleController::class, 'me']);
+
+    // Paquetes de timbres y suscripción anual (Mercado Pago). Solo un Client
+    // contrata (PackagePurchaseService); la activación llega por webhook.
+    Route::get('/billing/packages', [BillingController::class, 'packages']);
+    Route::post('/billing/checkout', [BillingController::class, 'checkout'])->middleware('throttle:10,1');
+    Route::get('/billing/me', [BillingController::class, 'me']);
+    Route::patch('/billing/subscription/auto-renew', [BillingController::class, 'autoRenew']);
 
     // User security actions
     Route::patch('/users/{id}/password', [UserSecurityController::class, 'changePassword']);
