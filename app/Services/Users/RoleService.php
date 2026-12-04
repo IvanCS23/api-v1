@@ -15,10 +15,15 @@ use App\Models\User;
  *
  * Pagos (payments.*) solo para Admin y Accountant, igual que PaymentPolicy
  * (Fase 6.35, D5), para que el catálogo coincida con lo que la API permite.
+ *
+ * Pagos de Mercado Pago (billing_payments.view): Admin y Accountant ven los de
+ * su empresa y Client solo los suyos (OrderPaymentPolicy). Sales y Employee no.
  */
 final class RoleService
 {
     private const PAYMENT_PERMISSIONS = [Permission::PaymentsView, Permission::PaymentsManage];
+
+    private const BILLING_PAYMENT_PERMISSIONS = [Permission::BillingPaymentsView];
 
     /**
      * @return list<Permission>
@@ -31,7 +36,10 @@ final class RoleService
             UserRole::Admin => Permission::cases(),
             UserRole::Accountant => $this->operationalPermissions(),
             UserRole::Sales,
-            UserRole::Employee => $this->withoutPayments($this->operationalPermissions()),
+            UserRole::Employee => $this->without(
+                $this->withoutPayments($this->operationalPermissions()),
+                self::BILLING_PAYMENT_PERMISSIONS,
+            ),
             UserRole::Client => $this->withoutPayments($this->viewOnlyPermissions()),
         };
     }
@@ -99,9 +107,19 @@ final class RoleService
      */
     private function withoutPayments(array $permissions): array
     {
+        return $this->without($permissions, self::PAYMENT_PERMISSIONS);
+    }
+
+    /**
+     * @param  list<Permission>  $permissions
+     * @param  list<Permission>  $excluded
+     * @return list<Permission>
+     */
+    private function without(array $permissions, array $excluded): array
+    {
         return array_values(array_filter(
             $permissions,
-            fn (Permission $permission): bool => ! in_array($permission, self::PAYMENT_PERMISSIONS, true),
+            fn (Permission $permission): bool => ! in_array($permission, $excluded, true),
         ));
     }
 }

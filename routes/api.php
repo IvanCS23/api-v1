@@ -3,6 +3,7 @@
 use App\Enums\SocialProvider;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\BillingController;
+use App\Http\Controllers\Api\BillingPaymentController;
 use App\Http\Controllers\Api\ClientController;
 use App\Http\Controllers\Api\CompanyCsdController;
 use App\Http\Controllers\Api\CompanyEmailSettingsController;
@@ -101,6 +102,10 @@ Route::middleware(['auth:api', 'active', 'password.current', 'throttle:120,1'])-
     Route::post('/billing/checkout', [BillingController::class, 'checkout'])->middleware('throttle:10,1');
     Route::get('/billing/me', [BillingController::class, 'me']);
     Route::patch('/billing/subscription/auto-renew', [BillingController::class, 'autoRenew']);
+    // Pagos de Mercado Pago (tabla payment), solo lectura. Los REP siguen en /payments.
+    Route::get('/billing/payment-methods', [BillingPaymentController::class, 'methods']);
+    Route::get('/billing/payments', [BillingPaymentController::class, 'index']);
+    Route::get('/billing/payments/{id}', [BillingPaymentController::class, 'show'])->whereNumber('id');
 
     // User security actions
     Route::patch('/users/{id}/password', [UserSecurityController::class, 'changePassword']);

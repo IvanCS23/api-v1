@@ -2,23 +2,29 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Enums\PaymentTypeKey;
 use App\Exceptions\BillingException;
 use App\Http\Controllers\Controller;
 use App\Models\Order;
 use App\Models\Package;
 use App\Models\Subscription;
+use App\Services\Payments\PaymentService;
 use App\Services\Subscriptions\BillingCalendar;
 use App\Services\Subscriptions\PackagePurchaseService;
 use App\Services\Subscriptions\StampBalanceService;
 use App\Services\Subscriptions\SubscriptionService;
+use Closure;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 /**
  * Contratación de paquetes y suscripción anual.
  *
  * GET   /api/billing/packages              catálogo
- * POST  /api/billing/checkout              {package: "basico"|"empresario"|"premium"}
+ * POST  /api/billing/checkout              {package: "basico"|"empresario"|"premium",
+ *                                           payment_method?: PaymentTypeKey (solo paquetes)}
  * GET   /api/billing/me                    saldo, suscripción y órdenes recientes
  * PATCH /api/billing/subscription/auto-renew  {enabled: bool}
  */
@@ -29,6 +35,7 @@ class BillingController extends Controller
         private readonly SubscriptionService $subscriptions,
         private readonly StampBalanceService $balance,
         private readonly BillingCalendar $calendar,
+        private readonly PaymentService $payments,
     ) {}
 
     public function packages(): JsonResponse
@@ -58,12 +65,32 @@ class BillingController extends Controller
     {
         $data = $request->validate([
             'package' => ['required', 'string', 'exists:packages,code'],
+            // Opcional: limita Checkout Pro a un método registrado en config/payments.php.
+            'payment_method' => [
+                'bail',
+                'nullable',
+                'string',
+                Rule::enum(PaymentTypeKey::class),
+                function (string $attribute, mixed $value, Closure $fail): void {
+                    if (! $this->payments->supports((string) $value)) {
+                        $fail('El método de pago no está disponible.');
+                    }
+                },
+            ],
         ]);
 
         $package = Package::query()->where('code', $data['package'])->firstOrFail();
+        $method = isset($data['payment_method']) ? PaymentTypeKey::from($data['payment_method']) : null;
+
+        // Premium se cobra con preapproval (solo tarjeta en Mercado Pago).
+        if ($method !== null && $package->isSubscription()) {
+            throw ValidationException::withMessages([
+                'payment_method' => 'La suscripción se paga con tarjeta; no admite elegir método de pago.',
+            ]);
+        }
 
         try {
-            $result = $this->purchases->checkout($request->user('api'), $package);
+            $result = $this->purchases->checkout($request->user('api'), $package, $method);
         } catch (BillingException $e) {
             return $this->error($e);
         }

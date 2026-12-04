@@ -10,6 +10,9 @@ use App\Models\ClientPackage;
 use App\Models\Order;
 use App\Models\Subscription;
 use App\Models\SubscriptionStatus;
+use App\Services\Payments\Exceptions\InvalidMercadoPagoPayment;
+use App\Services\Payments\Exceptions\UnsupportedPaymentMethod;
+use App\Services\Payments\PaymentService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Throwable;
@@ -31,6 +34,7 @@ class MercadoPagoWebhookService
         private readonly MercadoPagoClient $mercadoPago,
         private readonly BillingCalendar $calendar,
         private readonly SubscriptionService $subscriptions,
+        private readonly PaymentService $payments,
     ) {}
 
     public function handle(string $topic, string $resourceId): void
@@ -60,6 +64,10 @@ class MercadoPagoWebhookService
                 return;
             }
 
+            // Registra el pago (tabla payment) antes de decidir; si no se
+            // puede registrar, la orden no se activa.
+            $recorded = $this->recordPayment($payment, $order);
+
             $status = (string) ($payment['status'] ?? '');
 
             if (in_array($status, ['rejected', 'cancelled', 'refunded', 'charged_back'], true)) {
@@ -75,6 +83,10 @@ class MercadoPagoWebhookService
             if (! $this->amountMatches($order, $payment['transaction_amount'] ?? null, $payment['currency_id'] ?? null)) {
                 Log::warning('billing.mercadopago_amount_mismatch', ['order_id' => $order->id]);
 
+                return;
+            }
+
+            if (! $recorded) {
                 return;
             }
 
@@ -111,7 +123,12 @@ class MercadoPagoWebhookService
             return;
         }
 
-        DB::transaction(function () use ($charge, $preapprovalId, $paymentId): void {
+        // authorized_payments solo trae {id, status} del pago: el detalle
+        // (tipo, tarjeta, monto) se consulta en /v1/payments, fuera de la
+        // transacción. Si falla, el controlador responde 500 y MP reintenta.
+        $mpPayment = $this->mercadoPago->getPayment($paymentId);
+
+        DB::transaction(function () use ($charge, $preapprovalId, $paymentId, $mpPayment): void {
             $subscription = Subscription::query()
                 ->with('status', 'package')
                 ->where('mp_preapproval_id', $preapprovalId)
@@ -145,6 +162,10 @@ class MercadoPagoWebhookService
             if (! $this->amountMatches($order, $charge['transaction_amount'] ?? null, $charge['currency_id'] ?? null)) {
                 Log::warning('billing.mercadopago_amount_mismatch', ['subscription_id' => $subscription->id]);
 
+                return;
+            }
+
+            if (! $this->recordPayment($mpPayment, $order)) {
                 return;
             }
 
@@ -274,6 +295,33 @@ class MercadoPagoWebhookService
             ->where('mp_preapproval_id', $preapprovalId)
             ->where('auto_renew', true)
             ->update(['auto_renew' => false, 'auto_renew_changed_at' => now()]);
+    }
+
+    /**
+     * Registra el pago de Mercado Pago (datos de GET /v1/payments) y lo liga a
+     * la orden. Un método no soportado o un pago mal formado no es
+     * reintentable: se avisa en el log y la orden no se activa (el webhook
+     * responde 200, igual que con un monto que no coincide).
+     *
+     * @param  array<string, mixed>  $mpPayment
+     */
+    private function recordPayment(array $mpPayment, Order $order): bool
+    {
+        try {
+            $this->payments->recordMercadoPagoPayment($mpPayment, $order);
+        } catch (UnsupportedPaymentMethod|InvalidMercadoPagoPayment $e) {
+            Log::warning('billing.mercadopago_payment_not_recorded', [
+                'order_id' => $order->id,
+                'mp_payment_id' => $mpPayment['id'] ?? null,
+                'payment_type_id' => $mpPayment['payment_type_id'] ?? null,
+                'exception' => $e::class,
+                'message' => $e->getMessage(),
+            ]);
+
+            return false;
+        }
+
+        return true;
     }
 
     private function orderIdFrom(mixed $externalReference): ?int

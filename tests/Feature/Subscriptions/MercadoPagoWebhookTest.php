@@ -3,14 +3,18 @@
 use App\Enums\ClientPackageStatus;
 use App\Enums\OrderKind;
 use App\Enums\OrderStatus;
+use App\Enums\PaymentStatusKey;
+use App\Enums\PaymentTypeKey;
 use App\Enums\SubscriptionStatusCode;
 use App\Models\ClientPackage;
 use App\Models\Order;
+use App\Models\OrderPayment;
 use App\Models\Package;
 use App\Models\Subscription;
 use App\Models\SubscriptionStatus;
 use App\Models\User;
 use Carbon\CarbonImmutable;
+use Illuminate\Http\Client\Request as HttpRequest;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 
@@ -76,8 +80,26 @@ function mpWebhookFakePayment(array $payment): void
     Http::fake(['https://api.mercadopago.com/v1/payments/*' => Http::response(array_merge([
         'id' => 999001,
         'status' => 'approved',
+        'payment_type_id' => 'credit_card',
         'transaction_amount' => 50,
         'currency_id' => 'MXN',
+    ], $payment))]);
+}
+
+/**
+ * GET /v1/payments/{id} que el webhook consulta en los cobros de Premium:
+ * pago con tarjeta aprobado por el precio del plan, con el id de la URL.
+ */
+function mpWebhookFakeChargePayments(array $payment = []): void
+{
+    Http::fake(['https://api.mercadopago.com/v1/payments/*' => fn (HttpRequest $request) => Http::response(array_merge([
+        'id' => (int) basename((string) parse_url($request->url(), PHP_URL_PATH)),
+        'status' => 'approved',
+        'payment_type_id' => 'credit_card',
+        'transaction_amount' => 1500,
+        'currency_id' => 'MXN',
+        'authorization_code' => 'AUTH01',
+        'card' => ['last_four_digits' => '3704', 'cardholder' => ['name' => 'APRO']],
     ], $payment))]);
 }
 
@@ -111,6 +133,7 @@ function mpWebhookFakeCharge(string $paymentId, array $charge = []): void
         'currency_id' => 'MXN',
         'payment' => ['id' => $paymentId, 'status' => 'approved'],
     ], $charge))]);
+    mpWebhookFakeChargePayments();
 }
 
 // --- firma ----------------------------------------------------------------
@@ -461,6 +484,7 @@ test('pagar los dos checkouts nunca deja dos suscripciones activas', function ()
         ]),
         'https://api.mercadopago.com/preapproval/*' => Http::response(['status' => 'cancelled']),
     ]);
+    mpWebhookFakeChargePayments();
 
     mpWebhookSend('subscription_authorized_payment', '7020')->assertOk();
     mpWebhookSend('subscription_authorized_payment', '7021')->assertOk();
@@ -610,6 +634,7 @@ test('vencida que cobra tarde y luego un checkout pendiente pagado: una sola act
             'payment' => ['id' => '888061', 'status' => 'approved'],
         ]),
     ]);
+    mpWebhookFakeChargePayments();
 
     actingAs($client, 'api')->postJson('/api/billing/checkout', ['package' => 'premium'])->assertCreated();
     $pending = Subscription::query()->where('mp_preapproval_id', 'pre-b')->sole();
@@ -652,3 +677,173 @@ test('si la API de Mercado Pago falla responde 500 para que reintente', function
     'authorized_payment' => ['subscription_authorized_payment', 'https://api.mercadopago.com/authorized_payments/*'],
     'preapproval' => ['subscription_preapproval', 'https://api.mercadopago.com/preapproval/*'],
 ]);
+
+// --- registro del pago (tabla payment, PaymentService) ---------------------
+
+test('un payment approved queda registrado en payment y ligado a la orden', function () {
+    $order = mpWebhookOrder(User::factory()->client()->create());
+    mpWebhookFakePayment([
+        'external_reference' => "order:{$order->id}",
+        'authorization_code' => 'AUTH01',
+        'card' => ['first_six_digits' => '450995', 'last_four_digits' => '3704', 'cardholder' => ['name' => 'APRO']],
+        'payer' => ['email' => 'cliente@example.com'],
+    ]);
+
+    mpWebhookSend('payment', '999001')->assertOk();
+
+    $payment = OrderPayment::query()->sole();
+    $order->refresh();
+
+    expect($order->status)->toBe(OrderStatus::Paid)
+        ->and($order->payment_id)->toBe($payment->id)
+        ->and($order->orderStatus->name)->toBe('paid')
+        ->and($payment->mp_payment_id)->toBe('999001')
+        ->and($payment->type->key())->toBe(PaymentTypeKey::CreditCard)
+        ->and($payment->statusKey())->toBe(PaymentStatusKey::Approved)
+        ->and($payment->card_numbers)->toBe('**** 3704')
+        ->and($payment->card_name)->toBe('APRO')
+        ->and($payment->authorization_code)->toBe('AUTH01')
+        ->and($payment->total)->toBe('50.0000')
+        ->and($payment->getRawOriginal('response'))->not->toContain('450995')
+        ->and($payment->getRawOriginal('response'))->not->toContain('cliente@example.com');
+});
+
+test('un pago OXXO pendiente se registra con referencia y vencimiento sin activar el paquete', function () {
+    $order = mpWebhookOrder(User::factory()->client()->create());
+    mpWebhookFakePayment([
+        'external_reference' => "order:{$order->id}",
+        'status' => 'pending',
+        'payment_type_id' => 'ticket',
+        'payment_method_id' => 'oxxo',
+        'date_of_expiration' => '2026-12-04T23:59:59.000-06:00',
+        'transaction_details' => ['payment_method_reference_id' => '98765432'],
+    ]);
+
+    mpWebhookSend('payment', '999001')->assertOk();
+
+    $payment = OrderPayment::query()->sole();
+
+    expect($order->fresh()->status)->toBe(OrderStatus::Pending)
+        ->and($order->fresh()->payment_id)->toBe($payment->id)
+        ->and(ClientPackage::query()->count())->toBe(0)
+        ->and($payment->type->key())->toBe(PaymentTypeKey::Cash)
+        ->and($payment->statusKey())->toBe(PaymentStatusKey::Pending)
+        ->and($payment->authorization_code)->toBe('98765432')
+        ->and($payment->expire_date)->not->toBeNull()
+        ->and($payment->card_numbers)->toBeNull();
+});
+
+test('un pago rejected se registra y la orden queda failed', function () {
+    $order = mpWebhookOrder(User::factory()->client()->create());
+    mpWebhookFakePayment(['external_reference' => "order:{$order->id}", 'status' => 'rejected']);
+
+    mpWebhookSend('payment', '999001')->assertOk();
+
+    expect($order->fresh()->status)->toBe(OrderStatus::Failed)
+        ->and(OrderPayment::query()->sole()->statusKey())->toBe(PaymentStatusKey::Rejected)
+        ->and($order->fresh()->payment_id)->toBe(OrderPayment::query()->sole()->id);
+});
+
+test('un pago que no se puede registrar no activa el paquete, avisa y responde 200', function (array $payment, string $exception) {
+    Log::spy();
+    $order = mpWebhookOrder(User::factory()->client()->create());
+    mpWebhookFakePayment(['external_reference' => "order:{$order->id}", ...$payment]);
+
+    mpWebhookSend('payment', '999001')->assertOk()->assertExactJson(['received' => true]);
+
+    expect($order->fresh()->status)->toBe(OrderStatus::Pending)
+        ->and($order->fresh()->payment_id)->toBeNull()
+        ->and(ClientPackage::query()->count())->toBe(0)
+        ->and(OrderPayment::query()->count())->toBe(0);
+
+    Log::shouldHaveReceived('warning', ['billing.mercadopago_payment_not_recorded', Mockery::on(
+        fn (array $context): bool => $context['order_id'] === $order->id
+            && $context['mp_payment_id'] === 999001
+            && $context['exception'] === $exception,
+    )])->once();
+})->with([
+    'método no soportado' => [['payment_type_id' => 'digital_currency'], 'App\Services\Payments\Exceptions\UnsupportedPaymentMethod'],
+    'sin payment_type_id' => [['payment_type_id' => null], 'App\Services\Payments\Exceptions\InvalidMercadoPagoPayment'],
+]);
+
+test('el cobro de Premium consulta /v1/payments y queda registrado antes de activar', function () {
+    $subscription = mpWebhookSubscription(User::factory()->client()->create());
+    mpWebhookFakeCharge('888001');
+
+    mpWebhookSend('subscription_authorized_payment', '7001')->assertOk();
+
+    $payment = OrderPayment::query()->sole();
+    $order = Order::query()->sole();
+
+    expect($subscription->fresh()->hasStatus(SubscriptionStatusCode::Active))->toBeTrue()
+        ->and($order->status)->toBe(OrderStatus::Paid)
+        ->and($order->payment_id)->toBe($payment->id)
+        ->and($payment->mp_payment_id)->toBe('888001')
+        ->and($payment->type->key())->toBe(PaymentTypeKey::CreditCard)
+        ->and($payment->card_numbers)->toBe('**** 3704')
+        ->and($payment->total)->toBe('1500.0000');
+
+    Http::assertSent(fn ($request): bool => $request->method() === 'GET'
+        && $request->url() === 'https://api.mercadopago.com/v1/payments/888001');
+});
+
+test('la renovación de Premium crea su orden ligada a su propio pago', function () {
+    test()->travelTo(CarbonImmutable::parse('2026-12-02 12:00:00', 'America/Mexico_City'));
+    $subscription = mpWebhookSubscription(User::factory()->client()->create(), [
+        'subscription_status_id' => SubscriptionStatus::idFor(SubscriptionStatusCode::Active),
+        'start_date' => '2025-12-02',
+        'end_date' => '2026-12-01',
+    ], OrderStatus::Paid);
+    mpWebhookFakeCharge('888002');
+
+    mpWebhookSend('subscription_authorized_payment', '7002')->assertOk();
+    mpWebhookSend('subscription_authorized_payment', '7002')->assertOk();
+
+    $renewal = Order::query()->where('kind', OrderKind::SubscriptionRenewal->value)->sole();
+
+    expect(OrderPayment::query()->sole()->mp_payment_id)->toBe('888002')
+        ->and($renewal->payment_id)->toBe(OrderPayment::query()->sole()->id)
+        ->and($renewal->status)->toBe(OrderStatus::Paid)
+        ->and($renewal->orderStatus->name)->toBe('paid')
+        ->and($renewal->packages->pluck('id')->all())->toBe([$subscription->package_id])
+        ->and(Order::query()->find($subscription->order_id)->payment_id)->toBeNull();
+});
+
+test('un cobro de Premium con un método no soportado no activa la suscripción', function () {
+    Log::spy();
+    $subscription = mpWebhookSubscription(User::factory()->client()->create());
+    Http::fake(['https://api.mercadopago.com/authorized_payments/*' => Http::response([
+        'id' => 7001, 'preapproval_id' => 'pre-1', 'transaction_amount' => 1500, 'currency_id' => 'MXN',
+        'payment' => ['id' => '888001', 'status' => 'approved'],
+    ])]);
+    mpWebhookFakeChargePayments(['payment_type_id' => 'digital_currency']);
+
+    mpWebhookSend('subscription_authorized_payment', '7001')->assertOk();
+
+    expect($subscription->fresh()->hasStatus(SubscriptionStatusCode::Pending))->toBeTrue()
+        ->and(Order::query()->sole()->status)->toBe(OrderStatus::Pending)
+        ->and(Order::query()->sole()->mp_payment_id)->toBeNull()
+        ->and(OrderPayment::query()->count())->toBe(0);
+
+    Log::shouldHaveReceived('warning', ['billing.mercadopago_payment_not_recorded', Mockery::on(
+        fn (array $context): bool => $context['mp_payment_id'] === 888001
+            && $context['payment_type_id'] === 'digital_currency',
+    )])->once();
+});
+
+test('si falla GET /v1/payments en un cobro de Premium responde 500 y no activa', function () {
+    $subscription = mpWebhookSubscription(User::factory()->client()->create());
+    Http::fake([
+        'https://api.mercadopago.com/authorized_payments/*' => Http::response([
+            'id' => 7001, 'preapproval_id' => 'pre-1', 'transaction_amount' => 1500, 'currency_id' => 'MXN',
+            'payment' => ['id' => '888001', 'status' => 'approved'],
+        ]),
+        'https://api.mercadopago.com/v1/payments/*' => Http::response(['message' => 'internal_error'], 500),
+    ]);
+
+    mpWebhookSend('subscription_authorized_payment', '7001')->assertStatus(500);
+
+    expect($subscription->fresh()->hasStatus(SubscriptionStatusCode::Pending))->toBeTrue()
+        ->and(Order::query()->sole()->status)->toBe(OrderStatus::Pending)
+        ->and(OrderPayment::query()->count())->toBe(0);
+});

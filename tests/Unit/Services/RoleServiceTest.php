@@ -38,17 +38,20 @@ test('Accountant tiene todos los permisos menos users.manage', function () {
         ->toContain(Permission::PaymentsView->value, Permission::PaymentsManage->value);
 });
 
-test('Sales y Employee tienen todos los permisos menos users.manage y payments.*', function (UserRole $role) {
+test('Sales y Employee tienen todos los permisos menos users.manage, payments.* y billing_payments.view', function (UserRole $role) {
     $expected = array_values(array_filter(
         Permission::cases(),
-        fn (Permission $p): bool => $p !== Permission::UsersManage && ! str_starts_with($p->value, 'payments.'),
+        fn (Permission $p): bool => $p !== Permission::UsersManage
+            && $p !== Permission::BillingPaymentsView
+            && ! str_starts_with($p->value, 'payments.'),
     ));
 
     expect(roleServiceValues(app(RoleService::class)->permissionsFor($role)))
         ->toBe(roleServiceValues($expected))
         ->not->toContain(Permission::UsersManage->value)
         ->not->toContain(Permission::PaymentsView->value)
-        ->not->toContain(Permission::PaymentsManage->value);
+        ->not->toContain(Permission::PaymentsManage->value)
+        ->not->toContain(Permission::BillingPaymentsView->value);
 })->with([
     'Sales' => [UserRole::Sales],
     'Employee' => [UserRole::Employee],
@@ -68,6 +71,16 @@ test('Client solo tiene permisos *.view, sin payments.view', function () {
         expect($permission->value)->toEndWith('.view');
     }
 });
+
+test('billing_payments.view solo para Admin, Accountant y Client', function (UserRole $role, bool $allowed) {
+    expect(app(RoleService::class)->roleAllows($role, Permission::BillingPaymentsView))->toBe($allowed);
+})->with([
+    'Admin' => [UserRole::Admin, true],
+    'Accountant' => [UserRole::Accountant, true],
+    'Sales' => [UserRole::Sales, false],
+    'Employee' => [UserRole::Employee, false],
+    'Client' => [UserRole::Client, true],
+]);
 
 test('los permisos de pagos del catálogo coinciden con PaymentPolicy', function (UserRole $role) {
     // PaymentPolicy no se toca: su regla (Admin y Accountant) es la fuente.

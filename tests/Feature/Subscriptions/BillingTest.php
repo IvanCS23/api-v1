@@ -9,6 +9,8 @@ use App\Models\Package;
 use App\Models\Subscription;
 use App\Models\SubscriptionStatus;
 use App\Models\User;
+use App\Services\Payments\Factories\CreditCardPaymentFactory;
+use App\Services\Payments\PaymentService;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Client\Request as HttpRequest;
 use Illuminate\Support\Facades\Http;
@@ -389,4 +391,78 @@ test('PATCH auto-renew pausa el preapproval y aplica el límite de 7 días', fun
     actingAs(User::factory()->client()->create(), 'api')->patchJson('/api/billing/subscription/auto-renew', ['enabled' => false])
         ->assertNotFound()
         ->assertJsonPath('code', 'SUBSCRIPTION_NOT_FOUND');
+});
+
+// --- método de pago en Checkout Pro (PaymentService::configureCheckout) ----
+
+test('sin payment_method la preferencia excluye solo los tipos sin fábrica registrada', function () {
+    billingHttpFakeMercadoPago();
+
+    actingAs(User::factory()->client()->create(), 'api')
+        ->postJson('/api/billing/checkout', ['package' => 'basico'])->assertCreated();
+
+    Http::assertSent(function (HttpRequest $request): bool {
+        if ($request->url() !== 'https://api.mercadopago.com/checkout/preferences') {
+            return false;
+        }
+        $excluded = array_column($request['payment_methods']['excluded_payment_types'] ?? [], 'id');
+
+        return ! in_array('credit_card', $excluded, true)
+            && ! in_array('ticket', $excluded, true)
+            && ! in_array('bank_transfer', $excluded, true)
+            && in_array('digital_currency', $excluded, true)
+            && ! isset($request['date_of_expiration']);
+    });
+});
+
+test('con payment_method la preferencia ofrece solo ese método', function () {
+    billingHttpFakeMercadoPago();
+
+    actingAs(User::factory()->client()->create(), 'api')
+        ->postJson('/api/billing/checkout', ['package' => 'basico', 'payment_method' => 'ticket'])->assertCreated();
+
+    Http::assertSent(function (HttpRequest $request): bool {
+        if ($request->url() !== 'https://api.mercadopago.com/checkout/preferences') {
+            return false;
+        }
+        $excluded = array_column($request['payment_methods']['excluded_payment_types'], 'id');
+
+        return ! in_array('ticket', $excluded, true)
+            && in_array('credit_card', $excluded, true)
+            && in_array('account_money', $excluded, true)
+            // OXXO: vigencia de 72 h desde 2026-12-01 12:00 (hora de México).
+            && str_starts_with((string) $request['date_of_expiration'], '2026-12-04T')
+            && $request['external_reference'] !== null;
+    });
+});
+
+test('un payment_method inválido o no registrado no pasa la validación', function (string $method) {
+    Http::fake();
+    config(['payments.methods' => [CreditCardPaymentFactory::class]]);
+    app()->forgetInstance(PaymentService::class);
+
+    actingAs(User::factory()->client()->create(), 'api')
+        ->postJson('/api/billing/checkout', ['package' => 'basico', 'payment_method' => $method])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('payment_method');
+
+    expect(Order::query()->count())->toBe(0);
+    Http::assertNothingSent();
+})->with([
+    'no existe' => ['bitcoin'],
+    'no registrado' => ['ticket'],
+    'alias, no es un tipo propio' => ['prepaid_card'],
+]);
+
+test('Premium no admite payment_method', function () {
+    Http::fake();
+
+    actingAs(User::factory()->client()->create(), 'api')
+        ->postJson('/api/billing/checkout', ['package' => 'premium', 'payment_method' => 'credit_card'])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('payment_method');
+
+    expect(Subscription::query()->count())->toBe(0)
+        ->and(Order::query()->count())->toBe(0);
+    Http::assertNothingSent();
 });

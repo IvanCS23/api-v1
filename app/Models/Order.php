@@ -4,6 +4,7 @@ namespace App\Models;
 
 use App\Enums\OrderKind;
 use App\Enums\OrderStatus;
+use App\Models\Concerns\HasPaymentRelations;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
@@ -13,6 +14,8 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  */
 class Order extends Model
 {
+    use HasPaymentRelations;
+
     protected $fillable = [
         'user_id',
         'company_id',

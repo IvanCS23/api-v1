@@ -4,6 +4,7 @@ namespace App\Services\Subscriptions;
 
 use App\Enums\OrderKind;
 use App\Enums\OrderStatus;
+use App\Enums\PaymentTypeKey;
 use App\Enums\SubscriptionStatusCode;
 use App\Enums\UserRole;
 use App\Enums\UserStatus;
@@ -13,6 +14,7 @@ use App\Models\Package;
 use App\Models\Subscription;
 use App\Models\SubscriptionStatus;
 use App\Models\User;
+use App\Services\Payments\PaymentService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Throwable;
@@ -29,14 +31,19 @@ class PackagePurchaseService
     public function __construct(
         private readonly MercadoPagoClient $mercadoPago,
         private readonly SubscriptionService $subscriptions,
+        private readonly PaymentService $payments,
     ) {}
 
     /**
+     * $method solo aplica a paquetes (Checkout Pro): limita el checkout a ese
+     * método. Sin él se ofrecen todos los registrados en config/payments.php.
+     * La suscripción (preapproval) no lo usa.
+     *
      * @return array{order_id: int, checkout_url: string}
      *
      * @throws BillingException
      */
-    public function checkout(User $user, Package $package): array
+    public function checkout(User $user, Package $package, ?PaymentTypeKey $method = null): array
     {
         $this->assertCanPurchase($user, $package);
 
@@ -44,13 +51,13 @@ class PackagePurchaseService
 
         return $package->isSubscription()
             ? $this->startSubscription($user, $package)
-            : $this->startPackage($user, $package);
+            : $this->startPackage($user, $package, $method);
     }
 
     /**
      * @return array{order_id: int, checkout_url: string}
      */
-    private function startPackage(User $user, Package $package): array
+    private function startPackage(User $user, Package $package, ?PaymentTypeKey $method): array
     {
         $order = Order::create([
             'user_id' => $user->id,
@@ -63,7 +70,7 @@ class PackagePurchaseService
         ]);
 
         try {
-            $preference = $this->mercadoPago->createPreference([
+            $preference = $this->mercadoPago->createPreference($this->payments->configureCheckout([
                 'items' => [[
                     'id' => $package->code,
                     'title' => "FacturaPro - Paquete {$package->name} ({$package->stamps} timbres)",
@@ -80,7 +87,7 @@ class PackagePurchaseService
                     'failure' => config('services.mercadopago.back_url'),
                 ],
                 'auto_return' => 'approved',
-            ], "order-{$order->id}");
+            ], $method), "order-{$order->id}");
         } catch (Throwable $e) {
             $this->failOrder($order, $e);
         }

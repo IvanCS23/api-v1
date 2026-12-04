@@ -32,6 +32,9 @@ enum Permission: string
     case PaymentsView = 'payments.view';
     case PaymentsManage = 'payments.manage';
 
+    // Pagos de Mercado Pago de paquetes y suscripciones (tabla payment), no los REP.
+    case BillingPaymentsView = 'billing_payments.view';
+
     case UsersView = 'users.view';
     case UsersManage = 'users.manage';
 
