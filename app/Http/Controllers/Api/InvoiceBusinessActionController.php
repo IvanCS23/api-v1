@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Enums\CfdiCancellationMotive;
 use App\Enums\InvoiceStatus;
 use App\Exceptions\Billing\InvoiceEmailException;
+use App\Http\Controllers\Concerns\RespondsWithStampBalance;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\CancelInvoiceBusinessRequest;
 use App\Http\Requests\IssueInvoiceWithPacRequest;
@@ -24,6 +25,8 @@ use Throwable;
 
 class InvoiceBusinessActionController extends Controller
 {
+    use RespondsWithStampBalance;
+
     public function __construct(
         private readonly OrchestrateInvoiceIssuanceService $issuance,
         private readonly OrchestrateInvoiceCancellationService $cancellation,
@@ -44,7 +47,7 @@ class InvoiceBusinessActionController extends Controller
             return $this->expectedErrorOrRethrow($error, $model, 'issueBusiness');
         }
 
-        return new InvoiceBillingResource($this->snapshots->load($updated));
+        return $this->withStampBalance(new InvoiceBillingResource($this->snapshots->load($updated)), $updated, $request);
     }
 
     public function cancel(CancelInvoiceBusinessRequest $request, int $invoice): InvoiceBillingResource|JsonResponse

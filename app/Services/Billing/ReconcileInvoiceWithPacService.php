@@ -13,6 +13,7 @@ use App\Exceptions\Billing\PacUnexpectedEnvironmentException;
 use App\Exceptions\Billing\PacUnexpectedResponseException;
 use App\Models\Invoice;
 use App\Models\Scopes\CompanyScope;
+use App\Services\Bills\InvoiceBills;
 use App\Support\Billing\PacEnvironment;
 use App\Support\Billing\PacIdentifiers;
 use App\Support\Billing\PacSecretRedactor;
@@ -42,6 +43,7 @@ class ReconcileInvoiceWithPacService
         private readonly PacProviderResolver $pacProviders,
         private readonly InvoicePacAuditService $audit,
         private readonly InvoiceBusinessCapabilitiesService $capabilities,
+        private readonly InvoiceBills $bills,
     ) {}
 
     public function reconcile(Invoice $invoice, bool $throwOnFailure = false): Invoice
@@ -231,6 +233,9 @@ class ReconcileInvoiceWithPacService
         }
 
         Log::info('billing.invoice.pac_reconciled', $this->safeLogContext($updated, $elapsedMs));
+
+        // FAC-21: cierra el timbre apartado con el estado que confirmó el PAC.
+        $this->bills->sync($updated);
 
         $changedFields = $this->relevantChanges($current, $updated);
 

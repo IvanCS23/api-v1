@@ -105,7 +105,7 @@ class MercadoPagoWebhookService
                 'order_id' => $order->id,
                 'status' => ClientPackageStatus::Active,
                 'stamps_total' => (int) $order->package->stamps,
-                'stamps_used' => 0,
+                // FAC-21: stamps_used ya no se escribe; lo consumido se cuenta en bills.
                 'start_date' => $start->toDateString(),
                 'end_date' => $this->calendar->periodEnd($start, $order->package->validity_months)->toDateString(),
             ]);

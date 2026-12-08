@@ -35,6 +35,9 @@ enum Permission: string
     // Pagos de Mercado Pago de paquetes y suscripciones (tabla payment), no los REP.
     case BillingPaymentsView = 'billing_payments.view';
 
+    // Saldo de facturas de la empresa y su historial de timbres (FAC-21, tabla bills).
+    case BillsView = 'bills.view';
+
     case UsersView = 'users.view';
     case UsersManage = 'users.manage';
 

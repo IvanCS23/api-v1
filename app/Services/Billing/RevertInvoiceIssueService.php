@@ -7,6 +7,7 @@ use App\Enums\InvoiceStatus;
 use App\Exceptions\InvoiceCannotBeRevertedException;
 use App\Models\Invoice;
 use App\Models\Scopes\CompanyScope;
+use App\Services\Bills\InvoiceBills;
 use App\Support\Billing\PacEnvironmentAccess;
 use App\Support\Billing\PacOrganizationAccess;
 use App\Support\Tenant\CurrentTenant;
@@ -33,6 +34,7 @@ class RevertInvoiceIssueService
         private readonly InvoiceBusinessCapabilitiesService $capabilities,
         private readonly SyncPacDraftInvoiceService $syncDraft,
         private readonly InvoicePacAuditService $audit,
+        private readonly InvoiceBills $bills,
     ) {}
 
     public function revert(Invoice $invoice): Invoice
@@ -68,6 +70,11 @@ class RevertInvoiceIssueService
 
             return $locked;
         });
+
+        // FAC-21: la factura vuelve a ready sin CFDI (las reglas de arriba no
+        // cambian): un timbre que siguiera apartado se libera. El siguiente
+        // intento de emisión aparta uno nuevo.
+        $this->bills->release($reverted);
 
         $this->audit->appendSafely($reverted, InvoicePacEventType::IssueReverted, [
             'previous_issue_status' => $previousIssueStatus,

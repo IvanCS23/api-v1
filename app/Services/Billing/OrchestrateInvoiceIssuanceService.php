@@ -9,6 +9,7 @@ use App\Exceptions\Billing\PacReconciliationRequiredException;
 use App\Exceptions\InvoiceIssuanceInProgressException;
 use App\Models\Invoice;
 use App\Models\Scopes\CompanyScope;
+use App\Services\Bills\InvoiceBills;
 use App\Support\Billing\PacCredentialGuard;
 use App\Support\Billing\PacEnvironmentAccess;
 use App\Support\Billing\PacOrganizationAccess;
@@ -28,6 +29,7 @@ class OrchestrateInvoiceIssuanceService
         private readonly IssueInvoiceToPacService $pacIssuance,
         private readonly InvoiceBusinessCapabilitiesService $capabilities,
         private readonly CfdiFolioAvailability $folioAvailability,
+        private readonly InvoiceBills $bills,
     ) {}
 
     public function issue(Invoice $invoice): Invoice
@@ -62,6 +64,10 @@ class OrchestrateInvoiceIssuanceService
         PacOrganizationAccess::assertAccessible($current);
         // Fase 6.31: ni una factura de otro ambiente del PAC.
         PacEnvironmentAccess::assertAccessible($current);
+        // FAC-21: sin plan o sin facturas se rechaza aquí, antes de la primera
+        // llamada a Facturapi (folio, borrador) y de la transición ERP. El
+        // timbre se aparta después, en IssueInvoiceToPacService::issue().
+        $this->bills->assertCanIssue($current);
         // Fase 6.28: un folio ya usado en la organización se rechaza antes de
         // transicionar: la factura sigue en `ready`, sin cambios.
         $this->folioAvailability->assertAvailable($current);

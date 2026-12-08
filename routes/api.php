@@ -2,6 +2,7 @@
 
 use App\Enums\SocialProvider;
 use App\Http\Controllers\Api\AuthController;
+use App\Http\Controllers\Api\BillController;
 use App\Http\Controllers\Api\BillingController;
 use App\Http\Controllers\Api\BillingPaymentController;
 use App\Http\Controllers\Api\ClientController;
@@ -106,6 +107,9 @@ Route::middleware(['auth:api', 'active', 'password.current', 'throttle:120,1'])-
     Route::get('/billing/payment-methods', [BillingPaymentController::class, 'methods']);
     Route::get('/billing/payments', [BillingPaymentController::class, 'index']);
     Route::get('/billing/payments/{id}', [BillingPaymentController::class, 'show'])->whereNumber('id');
+    // FAC-21: saldo de facturas de la empresa y su historial de timbres (tabla bills).
+    Route::get('/billing/stamps', [BillController::class, 'stamps']);
+    Route::get('/billing/bills', [BillController::class, 'index']);
 
     // User security actions
     Route::patch('/users/{id}/password', [UserSecurityController::class, 'changePassword']);

@@ -12,6 +12,7 @@ use App\Exceptions\InvoiceDraftNotReadyToStampException;
 use App\Exceptions\InvoiceIssuanceInProgressException;
 use App\Models\Invoice;
 use App\Models\Scopes\CompanyScope;
+use App\Services\Bills\InvoiceBills;
 use App\Support\Tenant\CurrentTenant;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Throwable;
@@ -30,6 +31,7 @@ class IssueInvoiceToPacService
         private readonly StampPacDraftInvoiceService $stampDraft,
         private readonly ReconcileInvoiceWithPacService $reconcile,
         private readonly CfdiFolioAvailability $folioAvailability,
+        private readonly InvoiceBills $bills,
     ) {}
 
     /**
@@ -53,6 +55,26 @@ class IssueInvoiceToPacService
         $this->assertNoActiveOrAmbiguousIssuance($current);
         $this->assertReady($current);
 
+        // FAC-21: aparta el timbre del saldo de la empresa antes de la primera
+        // llamada a Facturapi (la consulta de folio). BillingBlocked sale sin
+        // tocar el PAC. La reserva se confirma antes de seguir.
+        $this->bills->reserve($current);
+
+        try {
+            $issued = $this->issueReserved($current, $folioChecked, $draftPrepared);
+        } catch (Throwable $error) {
+            $this->settleBillAfterError($current, $error);
+
+            throw $error;
+        }
+
+        $this->bills->sync($issued);
+
+        return $issued;
+    }
+
+    private function issueReserved(Invoice $current, bool $folioChecked, bool $draftPrepared): Invoice
+    {
         if (! $folioChecked) {
             $this->folioAvailability->assertAvailable($current);
         }
@@ -67,6 +89,33 @@ class IssueInvoiceToPacService
             return $this->advance($draft);
         } catch (Throwable $error) {
             $this->rethrowClassified($current, $error);
+        }
+    }
+
+    /**
+     * FAC-21: timbrada → stamped; ambigua (en proceso o en revisión) → el
+     * timbre sigue apartado (pending) hasta que la conciliación lo resuelva;
+     * cualquier otro error terminó con certeza sin CFDI → failed.
+     */
+    private function settleBillAfterError(Invoice $current, Throwable $error): void
+    {
+        $fresh = $this->requireCurrentTenantInvoice($current);
+
+        if ($this->isIssued($fresh)) {
+            $this->bills->sync($fresh);
+
+            return;
+        }
+
+        $ambiguous = $error instanceof InvoiceIssuanceInProgressException
+            || $error instanceof PacReconciliationRequiredException
+            || $this->requiresReconciliation($fresh)
+            || $fresh->pac_issue_status === 'pending'
+            || $fresh->pac_status === 'pending'
+            || $fresh->pac_draft_status === 'pending';
+
+        if (! $ambiguous) {
+            $this->bills->release($fresh);
         }
     }
 

@@ -48,8 +48,6 @@ class ClientPackage extends Model
         return $this->belongsTo(Order::class);
     }
 
-    public function remaining(): int
-    {
-        return max(0, $this->stamps_total - $this->stamps_used);
-    }
+    // FAC-21: el saldo de un paquete lo calcula BillService (bills), no
+    // stamps_used; por eso este modelo ya no ofrece remaining().
 }

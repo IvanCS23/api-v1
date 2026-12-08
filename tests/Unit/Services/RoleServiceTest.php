@@ -82,6 +82,10 @@ test('billing_payments.view solo para Admin, Accountant y Client', function (Use
     'Client' => [UserRole::Client, true],
 ]);
 
+test('bills.view para todos los roles (todos ven el saldo de facturas de su empresa)', function (UserRole $role) {
+    expect(app(RoleService::class)->roleAllows($role, Permission::BillsView))->toBeTrue();
+})->with(fn () => array_map(fn (UserRole $role) => [$role], UserRole::cases()));
+
 test('los permisos de pagos del catálogo coinciden con PaymentPolicy', function (UserRole $role) {
     // PaymentPolicy no se toca: su regla (Admin y Accountant) es la fuente.
     $roles = app(RoleService::class);

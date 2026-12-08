@@ -19,6 +19,7 @@ use App\Exceptions\InvoiceCancellationInProgressException;
 use App\Exceptions\InvoiceCannotBeCancelledException;
 use App\Models\Invoice;
 use App\Models\Scopes\CompanyScope;
+use App\Services\Bills\InvoiceBills;
 use App\Support\Billing\PacEnvironment;
 use App\Support\Billing\PacEnvironmentAccess;
 use App\Support\Billing\PacSecretRedactor;
@@ -49,6 +50,7 @@ class CancelInvoiceWithPacService
     public function __construct(
         private readonly PacProviderResolver $pacProviders,
         private readonly InvoicePacAuditService $audit,
+        private readonly InvoiceBills $bills,
     ) {}
 
     public function cancel(
@@ -174,6 +176,10 @@ class CancelInvoiceWithPacService
                 'cancellation_status' => $result->cancellationStatus,
             ],
         );
+
+        // FAC-21: CFDI cancelado → el bill pasa a cancelled; el timbre NO se
+        // regresa. Una cancelación pendiente del SAT la cierra la conciliación.
+        $this->bills->sync($updated);
 
         return $updated;
     }

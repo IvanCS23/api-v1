@@ -2,6 +2,7 @@
 
 namespace App\Providers;
 
+use App\Models\Bill;
 use App\Models\Client;
 use App\Models\Company;
 use App\Models\Employe;
@@ -15,6 +16,7 @@ use App\Models\QuoteItem;
 use App\Models\Sale;
 use App\Models\SaleItem;
 use App\Models\User;
+use App\Policies\BillPolicy;
 use App\Policies\ClientPolicy;
 use App\Policies\CompanyPolicy;
 use App\Policies\EmployePolicy;
@@ -97,6 +99,7 @@ class AppServiceProvider extends ServiceProvider
         Gate::policy(InvoiceItem::class, InvoiceItemPolicy::class);
         Gate::policy(Payment::class, PaymentPolicy::class);
         Gate::policy(OrderPayment::class, OrderPaymentPolicy::class);
+        Gate::policy(Bill::class, BillPolicy::class);
         Gate::policy(User::class, UserPolicy::class);
         Gate::policy(Company::class, CompanyPolicy::class);
     }

@@ -18,6 +18,11 @@ use App\Models\User;
  *
  * Pagos de Mercado Pago (billing_payments.view): Admin y Accountant ven los de
  * su empresa y Client solo los suyos (OrderPaymentPolicy). Sales y Employee no.
+ *
+ * Saldo de facturas (bills.view, FAC-21): todos los roles, por ser `*.view`.
+ * Todos los que facturan (Admin, Accountant, Sales, Employee) ven el aviso
+ * del saldo, y Client, que compra los paquetes, también. Siempre el de su
+ * empresa (BillPolicy).
  */
 final class RoleService
 {

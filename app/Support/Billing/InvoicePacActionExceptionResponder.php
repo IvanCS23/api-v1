@@ -41,6 +41,8 @@ use App\Exceptions\InvoiceHasActivePaymentsException;
 use App\Exceptions\InvoiceIssuanceInProgressException;
 use App\Exceptions\InvoicePacTotalMismatchException;
 use App\Models\Invoice;
+use App\Services\Bills\Exceptions\BillingBlocked;
+use App\Services\Bills\Exceptions\InvoiceAlreadyBilled;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\JsonResponse;
 use RuntimeException;
@@ -69,6 +71,22 @@ class InvoicePacActionExceptionResponder
 
         if ($error instanceof PacEmailNotSentException) {
             return response()->json(['message' => 'El proveedor fiscal no envió el correo. Revisa los destinatarios e intenta de nuevo.', 'code' => 'INVOICE_EMAIL_NOT_SENT'], 502);
+        }
+
+        // FAC-21: sin plan o sin facturas en el saldo de la empresa. No se llamó al PAC.
+        if ($error instanceof BillingBlocked) {
+            return response()->json([
+                'code' => $error->errorCode(),
+                'message' => $error->getMessage(),
+                'stamp_balance' => $error->balance->toArray(),
+            ], 403);
+        }
+
+        if ($error instanceof InvoiceAlreadyBilled) {
+            return response()->json([
+                'code' => 'invoice_already_billed',
+                'message' => 'La factura ya consumió su timbre; revisa su estado antes de volver a emitir.',
+            ], 409);
         }
 
         if ($error instanceof InvoiceNotReadyForPacException) {

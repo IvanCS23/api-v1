@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Enums\CfdiCancellationMotive;
+use App\Http\Controllers\Concerns\RespondsWithStampBalance;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\CancelInvoiceWithPacRequest;
 use App\Http\Requests\IssueInvoiceWithPacRequest;
@@ -24,6 +25,8 @@ use Throwable;
 
 class InvoicePacActionController extends Controller
 {
+    use RespondsWithStampBalance;
+
     public function __construct(
         private readonly InvoiceWorkflow $workflow,
         private readonly IssueInvoiceToPacService $issueInvoice,
@@ -39,9 +42,13 @@ class InvoicePacActionController extends Controller
             return $rejected;
         }
 
-        return $this->perform($invoice, 'issuePac', function (Invoice $model): void {
+        $response = $this->perform($invoice, 'issuePac', function (Invoice $model): void {
             $this->issueInvoice->issue($model);
         });
+
+        return $response instanceof InvoiceBillingResource
+            ? $this->withStampBalance($response, Invoice::findOrFail($invoice), $request)
+            : $response;
     }
 
     public function reconcile(int $invoice): InvoiceBillingResource|JsonResponse
