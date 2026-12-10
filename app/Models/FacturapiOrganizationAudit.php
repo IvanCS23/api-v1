@@ -20,6 +20,9 @@ class FacturapiOrganizationAudit extends Model
 
     public const SOURCE_CONSOLE = 'console';
 
+    /** Registro de clientes: alta automática de la organización (job). */
+    public const SOURCE_SELF_REGISTRATION = 'self_registration';
+
     public $timestamps = false;
 
     protected $guarded = ['*'];

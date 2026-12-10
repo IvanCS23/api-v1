@@ -11,7 +11,10 @@ use App\Models\User;
  * - Accountant: lo mismo que puede hacer hoy (todo, salvo administrar
  *   usuarios, que UserPolicy ya reserva al Admin).
  * - Sales y Employee: lo mismo que Accountant, sin pagos.
- * - Client: solo consulta (`*.view`), sin pagos.
+ * - Client (registro de clientes): es el dueño de su empresa y la gestiona;
+ *   lo mismo que Accountant, sin pagos (payments.*: registrar cobros y emitir
+ *   REP). Tampoco administra usuarios (users.manage). PPD lo bloquea
+ *   SalePaymentRules::clientPpdBlocked() hasta que exista la pantalla del REP.
  *
  * Pagos (payments.*) solo para Admin y Accountant, igual que PaymentPolicy
  * (Fase 6.35, D5), para que el catálogo coincida con lo que la API permite.
@@ -45,7 +48,7 @@ final class RoleService
                 $this->withoutPayments($this->operationalPermissions()),
                 self::BILLING_PAYMENT_PERMISSIONS,
             ),
-            UserRole::Client => $this->withoutPayments($this->viewOnlyPermissions()),
+            UserRole::Client => $this->withoutPayments($this->operationalPermissions()),
         };
     }
 
@@ -92,17 +95,6 @@ final class RoleService
         return array_values(array_filter(
             Permission::cases(),
             fn (Permission $permission): bool => $permission !== Permission::UsersManage,
-        ));
-    }
-
-    /**
-     * @return list<Permission>
-     */
-    private function viewOnlyPermissions(): array
-    {
-        return array_values(array_filter(
-            Permission::cases(),
-            fn (Permission $permission): bool => $permission->isView(),
         ));
     }
 

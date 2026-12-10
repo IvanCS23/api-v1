@@ -8,9 +8,13 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 /**
  * Catálogo: Básico (10), Empresario (50) y Premium (ilimitado, anual).
+ * Registro de clientes: también Prueba (3, is_trial), que no se vende.
  */
 class Package extends Model
 {
+    /** Registro de clientes: paquete de prueba (3 facturas, precio 0, no comprable). */
+    public const TRIAL_CODE = 'trial';
+
     protected $fillable = [
         'package_type_id',
         'code',
@@ -21,6 +25,7 @@ class Package extends Model
         'plan',
         'validity_months',
         'is_active',
+        'is_trial',
     ];
 
     protected function casts(): array
@@ -30,6 +35,7 @@ class Package extends Model
             'price' => 'decimal:2',
             'validity_months' => 'integer',
             'is_active' => 'boolean',
+            'is_trial' => 'boolean',
         ];
     }
 

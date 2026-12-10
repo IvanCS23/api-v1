@@ -154,6 +154,44 @@ class AppServiceProvider extends ServiceProvider
             return Limit::perMinutes(15, 10)->by('password-reset|ip|'.$request->ip());
         });
 
+        // FAC-9: redirect y callback del login social, sin sesión. Cada
+        // redirect escribe un state en caché; un login completo usa dos.
+        // Contador propio por IP (no se mezcla con /api/login).
+        RateLimiter::for('social-login', function (Request $request): Limit {
+            return Limit::perMinute(20)->by('social-login|ip|'.$request->ip());
+        });
+
+        // Registro de clientes: cada registro crea una empresa, un usuario y
+        // un paquete de prueba. 5 por hora por IP, con correo o social.
+        RateLimiter::for('registration', function (Request $request): Limit {
+            return Limit::perHour(5)->by('registration|ip|'.$request->ip())
+                ->response(fn () => response()->json(['message' => 'Demasiados registros desde esta red. Intenta de nuevo más tarde.'], 429));
+        });
+
+        // Registro de clientes: el enlace de verificación (sin sesión).
+        RateLimiter::for('email-verify', function (Request $request): Limit {
+            return Limit::perMinute(10)->by('email-verify|ip|'.$request->ip());
+        });
+
+        // Registro de clientes: reenviar el enlace, 1 por minuto y 5 por hora
+        // por usuario.
+        RateLimiter::for('email-verification-notification', function (Request $request): array {
+            $key = 'email-verification|user|'.($request->user()?->getAuthIdentifier() ?? $request->ip());
+            $tooMany = fn () => response()->json(['message' => 'Ya te enviamos un enlace. Espera un momento antes de pedir otro.'], 429);
+
+            return [
+                Limit::perMinute(1)->by($key.'|minute')->response($tooMany),
+                Limit::perHour(5)->by($key.'|hour')->response($tooMany),
+            ];
+        });
+
+        // Registro de clientes: reintentar el alta en Facturapi. Cada intento
+        // puede llamar al PAC: 3 por hora por empresa.
+        RateLimiter::for('pac-setup-retry', function (Request $request): Limit {
+            return Limit::perHour(3)->by('pac-setup-retry|company|'.($request->user()?->company_id ?? $request->ip()))
+                ->response(fn () => response()->json(['message' => 'Ya reintentaste varias veces. Espera un poco antes de volver a intentarlo.'], 429));
+        });
+
         // Fase 6.27b: cada guardado de datos fiscales llama a Facturapi.
         RateLimiter::for('company-fiscal', function (Request $request): Limit {
             return Limit::perMinute(10)->by('company-fiscal|'.($request->user()?->getAuthIdentifier() ?? $request->ip()));

@@ -172,4 +172,21 @@ return [
         'company_daily_limit' => (int) env('BILLING_EMAIL_COMPANY_DAILY_LIMIT', 100),
     ],
 
+    /*
+    |--------------------------------------------------------------------------
+    | Registro de clientes
+    |--------------------------------------------------------------------------
+    |
+    | - trial_days: vigencia del paquete de prueba (3 facturas en Test),
+    |   contando el día del registro.
+    | - self_registration_daily_org_limit: organizaciones de Facturapi que el
+    |   alta automática crea por día en total (todas las empresas). Al llegar
+    |   al tope, el job espera al día siguiente y lo registra en el log.
+    |
+    */
+
+    'trial_days' => (int) env('BILLING_TRIAL_DAYS', 30),
+
+    'self_registration_daily_org_limit' => (int) env('BILLING_SELF_REGISTRATION_DAILY_ORG_LIMIT', 20),
+
 ];

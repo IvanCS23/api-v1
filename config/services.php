@@ -77,10 +77,6 @@ return [
         'tenant' => env('MICROSOFT_TENANT_ID', 'common'),
     ],
 
-    'social_login' => [
-        'frontend_callback_url' => env('FRONTEND_SOCIAL_CALLBACK_URL'),
-    ],
-
     'mercadopago' => [
         'access_token' => env('MERCADOPAGO_ACCESS_TOKEN'),
         'webhook_secret' => env('MERCADOPAGO_WEBHOOK_SECRET'),

@@ -2,13 +2,11 @@
 
 namespace App\Console\Commands;
 
-use App\Enums\FacturapiOrganizationAuditAction;
 use App\Exceptions\Billing\PacException;
-use App\Infrastructure\Billing\Facturapi\FacturapiOrganizationClient;
-use App\Infrastructure\Billing\Facturapi\FacturapiProviderResolver;
 use App\Models\Company;
 use App\Models\FacturapiOrganization;
-use App\Services\Billing\FacturapiOrganizationAuditor;
+use App\Services\Billing\Exceptions\TestKeyOwnerMismatch;
+use App\Services\Billing\FacturapiOrganizationProvisioner;
 use App\Support\Billing\FacturapiUserKey;
 use App\Support\Tenant\CurrentTenant;
 use Illuminate\Console\Command;
@@ -31,6 +29,9 @@ use Illuminate\Support\Facades\Cache;
  *
  * La llave Test se obtiene con GET /apikeys/test (nunca se renueva) y se
  * comprueba con GET /organizations/me antes de guardarla cifrada.
+ *
+ * Registro de clientes: crear, guardar el id y reanudar viven en
+ * FacturapiOrganizationProvisioner, que usa también el alta automática.
  */
 class FacturapiCreateOrganization extends Command
 {
@@ -49,12 +50,8 @@ class FacturapiCreateOrganization extends Command
      */
     protected $description = 'Crea la organización de Facturapi de una empresa con la User Key (sólo operador).';
 
-    public function handle(
-        CurrentTenant $tenant,
-        FacturapiOrganizationClient $client,
-        FacturapiProviderResolver $providers,
-        FacturapiOrganizationAuditor $auditor,
-    ): int {
+    public function handle(CurrentTenant $tenant, FacturapiOrganizationProvisioner $provisioner): int
+    {
         $companyId = (int) $this->option('company');
         $company = $companyId > 0 ? Company::query()->find($companyId) : null;
 
@@ -74,7 +71,7 @@ class FacturapiCreateOrganization extends Command
         $tenant->set($company->id);
 
         try {
-            $lock = Cache::lock("billing:facturapi-create-organization:{$company->id}", 120);
+            $lock = Cache::lock(FacturapiOrganizationProvisioner::lockKey($company->id), 120);
 
             if (! $lock->get()) {
                 $this->error('Ya hay otra creación en curso para esta empresa.');
@@ -84,8 +81,8 @@ class FacturapiCreateOrganization extends Command
 
             try {
                 return $this->option('resume')
-                    ? $this->resume($company, $client, $providers, $auditor)
-                    : $this->create($company, $client, $providers, $auditor);
+                    ? $this->resume($company, $provisioner)
+                    : $this->create($company, $provisioner);
             } finally {
                 $lock->release();
             }
@@ -94,7 +91,7 @@ class FacturapiCreateOrganization extends Command
         }
     }
 
-    private function create(Company $company, FacturapiOrganizationClient $client, FacturapiProviderResolver $providers, FacturapiOrganizationAuditor $auditor): int
+    private function create(Company $company, FacturapiOrganizationProvisioner $provisioner): int
     {
         $apply = (bool) $this->option('apply');
         $name = trim((string) ($this->option('name') ?: $company->trade_name));
@@ -117,7 +114,7 @@ class FacturapiCreateOrganization extends Command
         }
 
         try {
-            $sameName = $client->organizationsNamed($name);
+            $sameName = $provisioner->organizationsNamed($name);
         } catch (PacException $e) {
             $this->error('No se pudo consultar las organizaciones de la cuenta: '.$e->getMessage());
 
@@ -146,7 +143,8 @@ class FacturapiCreateOrganization extends Command
         }
 
         try {
-            $snapshot = $client->createOrganization($name);
+            // El id se guarda antes de cualquier otro paso: el POST no se repite.
+            $organization = $provisioner->create($company, $name);
         } catch (ConnectionException) {
             $this->error('Respuesta ambigua de Facturapi: la organización pudo haberse creado. Repite el dry-run para buscarla por nombre antes de intentar otra vez.');
 
@@ -157,17 +155,12 @@ class FacturapiCreateOrganization extends Command
             return self::FAILURE;
         }
 
-        // El id se guarda antes de cualquier otro paso: el POST no se repite.
-        $organization = new FacturapiOrganization($snapshot->toAttributes());
-        $organization->company_id = $company->id;
-        $organization->save();
-        $auditor->record($company->id, $snapshot->id, FacturapiOrganizationAuditAction::OrganizationCreated, null, ['name' => $name]);
-        $this->info("Organización creada: {$snapshot->id}.");
+        $this->info("Organización creada: {$organization->organization_id}.");
 
-        return $this->storeTestKey($organization, $client, $providers, $auditor);
+        return $this->storeTestKey($organization, $provisioner);
     }
 
-    private function resume(Company $company, FacturapiOrganizationClient $client, FacturapiProviderResolver $providers, FacturapiOrganizationAuditor $auditor): int
+    private function resume(Company $company, FacturapiOrganizationProvisioner $provisioner): int
     {
         $organization = $company->facturapiOrganization;
 
@@ -185,33 +178,27 @@ class FacturapiCreateOrganization extends Command
             return self::SUCCESS;
         }
 
-        return $this->storeTestKey($organization, $client, $providers, $auditor);
+        return $this->storeTestKey($organization, $provisioner);
     }
 
-    private function storeTestKey(FacturapiOrganization $organization, FacturapiOrganizationClient $client, FacturapiProviderResolver $providers, FacturapiOrganizationAuditor $auditor): int
+    private function storeTestKey(FacturapiOrganization $organization, FacturapiOrganizationProvisioner $provisioner): int
     {
         $incomplete = "La organización {$organization->organization_id} quedó registrada sin llave Test; repite con --resume --apply.";
 
         try {
-            $key = $client->testApiKey($organization->organization_id);
-            $owner = $providers->forKey($key)->currentOrganization();
+            $provisioner->storeTestKey($organization);
         } catch (PacException|ConnectionException $e) {
             $this->error('No se pudo obtener o comprobar la llave Test: '.$e->getMessage());
             $this->error($incomplete);
 
             return self::FAILURE;
-        }
-
-        if ($owner->id !== $organization->organization_id) {
-            $this->error("La llave Test pertenece a la organización {$owner->id}. No se guardó.");
+        } catch (TestKeyOwnerMismatch $e) {
+            $this->error("La llave Test pertenece a la organización {$e->ownerId}. No se guardó.");
             $this->error($incomplete);
 
             return self::FAILURE;
         }
 
-        $organization->fill($owner->toAttributes());
-        $organization->setTestSecretKey($key)->save();
-        $auditor->record($organization->company_id, $organization->organization_id, FacturapiOrganizationAuditAction::TestKeyStored, null, ['key_hint' => $organization->test_key_hint]);
         $this->info("Llave Test guardada (cifrada): {$organization->test_key_hint}.");
 
         return self::SUCCESS;

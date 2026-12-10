@@ -6,6 +6,9 @@ use App\Http\Controllers\Controller;
 use App\Http\Resources\Billing\BillResource;
 use App\Models\Bill;
 use App\Services\Bills\BillService;
+use App\Services\Bills\Data\ContractedPlan;
+use App\Services\Bills\Data\StampBalance;
+use App\Support\Billing\PacEnvironment;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
@@ -27,8 +30,34 @@ class BillController extends Controller
         $this->authorize('viewAny', Bill::class);
 
         $owner = $this->bills->ownerFor($request->user('api'));
+        // Registro de clientes: el saldo que puede gastar la empresa en su
+        // ambiente (la prueba sólo cuenta en Test).
+        $environment = PacEnvironment::forCompany($owner->id);
+        $balance = $this->bills->balanceFor($owner, $environment);
 
-        return response()->json(['stamp_balance' => $this->bills->balanceFor($owner)->toArray()]);
+        return response()->json([
+            'stamp_balance' => $balance->toArray(),
+            'trial' => $this->trial($balance),
+        ]);
+    }
+
+    /**
+     * Registro de clientes: paquete de prueba vigente, para el aviso "modo
+     * prueba: facturas sin validez fiscal". null si no hay (o en Live).
+     *
+     * @return array{active: true, total: int, used: int, remaining: int, expires_at: ?string}|null
+     */
+    private function trial(StampBalance $balance): ?array
+    {
+        $trial = collect($balance->plans)->first(fn (ContractedPlan $plan): bool => $plan->trial);
+
+        return $trial === null ? null : [
+            'active' => true,
+            'total' => (int) $trial->total,
+            'used' => $trial->used,
+            'remaining' => (int) $trial->remaining(),
+            'expires_at' => $trial->expiresAt?->toDateString(),
+        ];
     }
 
     public function index(Request $request): AnonymousResourceCollection

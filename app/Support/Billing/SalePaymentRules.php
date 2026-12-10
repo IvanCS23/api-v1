@@ -2,7 +2,10 @@
 
 namespace App\Support\Billing;
 
+use App\Enums\UserRole;
+use App\Models\User;
 use App\Support\Sat\SatCatalog;
+use Illuminate\Support\Facades\Auth;
 
 /**
  * Fase 6.25: forma y método de pago de una venta (CFDI 4.0).
@@ -15,6 +18,8 @@ use App\Support\Sat\SatCatalog;
  * - PPD exige la forma 99 ("Por definir") y PUE no la admite.
  * - Fase 6.28: PPD sigue en el catálogo pero no se puede usar hasta que
  *   exista el complemento de pago (REP); ver isMethodAvailable().
+ * - Registro de clientes: el rol Client no usa PPD hasta que tenga la
+ *   pantalla del REP (no tiene payments.*); ver clientPpdBlocked().
  *
  * La empresa (`default_payment_form` / `default_payment_method`) sólo es
  * respaldo cuando la venta no trae su propio valor (ver effective()).
@@ -32,6 +37,10 @@ final class SalePaymentRules
     public const FORM_INVALID = 'SALE_PAYMENT_FORM_INVALID';
 
     public const PPD_NOT_AVAILABLE = 'SALE_PPD_NOT_AVAILABLE';
+
+    public const CLIENT_PPD_NOT_AVAILABLE = 'CLIENT_PPD_NOT_AVAILABLE';
+
+    public const CLIENT_PPD_NOT_AVAILABLE_MESSAGE = 'El método de pago PPD (parcialidades o diferido) estará disponible próximamente para tu cuenta: requiere registrar los pagos y emitir el complemento de pago (REP). Usa PUE.';
 
     /**
      * Fase 6.28: métodos del catálogo que todavía no se pueden usar. Es una
@@ -55,6 +64,23 @@ final class SalePaymentRules
     public static function isMethodAvailable(?string $method): bool
     {
         return ! in_array($method, self::UNAVAILABLE_METHODS, true);
+    }
+
+    /**
+     * Registro de clientes: true si quien actúa es un Client y el método es
+     * PPD. Sin $actor se usa el usuario autenticado (guard api); sin usuario
+     * (consola, cola) no se bloquea: la petición HTTP que lo originó ya pasó
+     * por esta regla. Admin y Contador no cambian.
+     */
+    public static function clientPpdBlocked(?string $method, ?User $actor = null): bool
+    {
+        if ($method !== 'PPD') {
+            return false;
+        }
+
+        $actor ??= Auth::guard('api')->user();
+
+        return $actor instanceof User && $actor->role === UserRole::Client;
     }
 
     /** Código de la incompatibilidad entre forma y método, o null si no hay. */
@@ -81,6 +107,7 @@ final class SalePaymentRules
             self::PPD_REQUIRES_FORM_99 => 'Con método de pago PPD la forma de pago debe ser 99 (Por definir).',
             self::PUE_FORBIDS_FORM_99 => 'Con método de pago PUE la forma de pago no puede ser 99 (Por definir).',
             self::PPD_NOT_AVAILABLE => self::PPD_NOT_AVAILABLE_MESSAGE,
+            self::CLIENT_PPD_NOT_AVAILABLE => self::CLIENT_PPD_NOT_AVAILABLE_MESSAGE,
             default => 'La forma y el método de pago no son compatibles.',
         };
     }

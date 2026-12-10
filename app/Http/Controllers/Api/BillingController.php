@@ -43,6 +43,8 @@ class BillingController extends Controller
         $packages = Package::query()
             ->with('packageType')
             ->where('is_active', true)
+            // Registro de clientes: la prueba no se vende.
+            ->where('is_trial', false)
             ->orderBy('price')
             ->get()
             ->map(fn (Package $package): array => [

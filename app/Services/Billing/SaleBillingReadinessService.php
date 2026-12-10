@@ -402,6 +402,11 @@ class SaleBillingReadinessService
             $errors[] = $this->error(SalePaymentRules::PPD_NOT_AVAILABLE, 'payment_method', SalePaymentRules::PPD_NOT_AVAILABLE_MESSAGE);
 
             return;
+        } elseif (SalePaymentRules::clientPpdBlocked($method)) {
+            // Registro de clientes: PPD propio o heredado de la empresa.
+            $errors[] = $this->error(SalePaymentRules::CLIENT_PPD_NOT_AVAILABLE, 'payment_method', SalePaymentRules::CLIENT_PPD_NOT_AVAILABLE_MESSAGE);
+
+            return;
         }
 
         $violation = SalePaymentRules::violation($form, $method);

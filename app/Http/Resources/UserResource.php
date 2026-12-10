@@ -21,6 +21,8 @@ class UserResource extends JsonResource
             'role' => $this->role,
             'status' => $this->status,
             'phone' => $this->phone,
+            // Registro de clientes: aviso de "correo sin verificar".
+            'email_verified_at' => $this->email_verified_at,
             'position' => $this->position,
             'branch' => $this->branch,
             'must_change_password' => $this->must_change_password,

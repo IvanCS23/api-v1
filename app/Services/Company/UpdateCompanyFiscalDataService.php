@@ -2,12 +2,14 @@
 
 namespace App\Services\Company;
 
+use App\Enums\AuditAction;
 use App\Enums\FacturapiOrganizationAuditAction;
 use App\Exceptions\Company\CompanyFiscalException;
 use App\Infrastructure\Billing\Facturapi\FacturapiOrganizationClient;
 use App\Models\Company;
 use App\Models\FacturapiOrganization;
 use App\Models\User;
+use App\Services\AuditLogger;
 use App\Services\Billing\FacturapiOrganizationAuditor;
 use App\Services\Sat\SatFiscalValidator;
 use Illuminate\Support\Facades\DB;
@@ -60,10 +62,14 @@ final class UpdateCompanyFiscalDataService
             throw new CompanyFiscalException('COMPANY_FISCAL_DATA_INVALID', 'Revisa los datos fiscales de la empresa.', 422, $issues);
         }
 
+        $this->assertRfcAvailable($company, $data['rfc']);
+
         $organization = FacturapiOrganization::query()->where('company_id', $company->id)->first();
 
         if ($organization === null) {
-            throw new CompanyFiscalException('COMPANY_PAC_ORGANIZATION_MISSING', 'La empresa no tiene organización de Facturapi. La crea o la vincula el operador del sistema.', 409);
+            throw new CompanyFiscalException('COMPANY_PAC_ORGANIZATION_MISSING', $company->pac_setup_status === null
+                ? 'La empresa no tiene organización de Facturapi. La crea o la vincula el operador del sistema.'
+                : 'Tu organización de facturación todavía no está lista. Intenta de nuevo cuando termine el alta.', 409);
         }
 
         if (filled($organization->legal_tax_id) && $data['rfc'] !== SatFiscalValidator::normalizeRfc($organization->legal_tax_id)) {
@@ -99,6 +105,68 @@ final class UpdateCompanyFiscalDataService
         });
 
         return $company->refresh();
+    }
+
+    /**
+     * Registro de clientes — Guardar local (/registro/completar): las mismas
+     * validaciones del SAT que update(), sin Facturapi (la organización aún
+     * no existe; la crea ProvisionCompanyOrganization, que aplica PUT /legal).
+     * Sólo una vez: si la empresa ya tiene sus datos fiscales se rechaza y se
+     * editan después por Datos fiscales. El nombre comercial y el correo de
+     * contacto se conservan si no vienen.
+     *
+     * @param  array<string, mixed>  $input
+     */
+    public function completeLocally(User $actor, Company $company, array $input): Company
+    {
+        return DB::transaction(function () use ($actor, $company, $input): Company {
+            $locked = Company::query()->whereKey($company->id)->lockForUpdate()->firstOrFail();
+
+            if ($locked->hasFiscalIdentity()) {
+                throw new CompanyFiscalException('COMPANY_FISCAL_DATA_ALREADY_SET', 'Tu empresa ya tiene datos fiscales. Edítalos en Datos fiscales.', 409);
+            }
+
+            $data = $this->normalize($input);
+            $data['trade_name'] ??= $locked->trade_name;
+            $data['email'] = array_key_exists('email', $input) && filled($input['email']) ? $data['email'] : $locked->email;
+            $issues = $this->satValidator->issuerIssues($data);
+
+            if ($issues !== []) {
+                throw new CompanyFiscalException('COMPANY_FISCAL_DATA_INVALID', 'Revisa los datos fiscales de la empresa.', 422, $issues);
+            }
+
+            $this->assertRfcAvailable($locked, $data['rfc']);
+
+            $locked->forceFill($data)->save();
+            AuditLogger::record($actor, AuditAction::CompanyFiscalDataCompleted, request(), [
+                'fields' => array_keys(array_filter($data, fn (?string $value): bool => $value !== null)),
+            ], $actor);
+
+            return $locked;
+        });
+    }
+
+    /**
+     * Campos de `PUT /legal` con los datos guardados de la empresa (el alta
+     * automática los aplica al crear la organización). legal.name = nombre
+     * comercial: es el nombre visible en el PDF y en los correos.
+     *
+     * @return array<string, mixed>
+     */
+    public function legalPayloadFor(Company $company): array
+    {
+        return $this->legalPayload($this->normalize($company->only(self::FIELDS)));
+    }
+
+    /**
+     * Registro de clientes: un RFC pertenece a una sola empresa (índice
+     * único). Se responde sin decir cuál la tiene.
+     */
+    private function assertRfcAvailable(Company $company, ?string $rfc): void
+    {
+        if ($rfc !== null && Company::query()->where('rfc', $rfc)->whereKeyNot($company->id)->exists()) {
+            throw new CompanyFiscalException('COMPANY_RFC_TAKEN', 'Ese RFC ya está registrado; contacta a soporte', 409);
+        }
     }
 
     /**

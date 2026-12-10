@@ -24,6 +24,10 @@ use App\Http\Controllers\Api\PaymentController;
 use App\Http\Controllers\Api\ProductController;
 use App\Http\Controllers\Api\QuoteController;
 use App\Http\Controllers\Api\QuoteItemController;
+use App\Http\Controllers\Api\Registration\CompleteRegistrationController;
+use App\Http\Controllers\Api\Registration\EmailVerificationController;
+use App\Http\Controllers\Api\Registration\RegistrationController;
+use App\Http\Controllers\Api\Registration\SocialRegistrationController;
 use App\Http\Controllers\Api\RoleController;
 use App\Http\Controllers\Api\SaleController;
 use App\Http\Controllers\Api\SaleItemController;
@@ -36,19 +40,28 @@ use Illuminate\Support\Facades\Route;
 
 // Public routes
 Route::get('/login', function () {
-    $frontendUrl = rtrim(config('cors.allowed_origins.0', 'http://localhost:3000'), '/');
+    $frontendUrl = rtrim((string) config('app.frontend_url'), '/');
 
     return redirect()->away($frontendUrl.'/login');
 });
 Route::post('/login', [AuthController::class, 'login'])->middleware('throttle:10,1');
 
 // Login social (Google y Microsoft) solo para usuarios Client existentes.
-// El callback entrega un código de un solo uso; el token nunca va en la URL.
+// El callback entrega un código de un solo uso, atado al navegador con
+// code_challenge/code_verifier; el token nunca va en la URL.
 Route::get('/auth/{provider}/redirect', [SocialLoginController::class, 'redirect'])
-    ->whereIn('provider', SocialProvider::values());
+    ->whereIn('provider', SocialProvider::values())
+    ->middleware('throttle:social-login');
 Route::get('/auth/{provider}/callback', [SocialLoginController::class, 'callback'])
-    ->whereIn('provider', SocialProvider::values());
+    ->whereIn('provider', SocialProvider::values())
+    ->middleware('throttle:social-login');
 Route::post('/auth/social/exchange', [SocialLoginController::class, 'exchange'])->middleware('throttle:10,1');
+
+// Registro de clientes: crea la empresa y su usuario client (con correo o con
+// el ticket del login social) y verifica el correo con el enlace enviado.
+Route::post('/register', [RegistrationController::class, 'register'])->middleware('throttle:registration');
+Route::post('/register/social', [SocialRegistrationController::class, 'register'])->middleware('throttle:registration');
+Route::post('/email/verify', [EmailVerificationController::class, 'verify'])->middleware('throttle:email-verify');
 
 // Webhooks de Mercado Pago: sin autenticación; el controlador valida la firma
 // x-signature y confirma cada recurso consultando la API.
@@ -71,6 +84,13 @@ Route::middleware(['auth:api', 'active', 'password.current', 'throttle:120,1'])-
     Route::put('/me/password', [MyPasswordController::class, 'update'])
         ->middleware('throttle:my-password')
         ->withoutMiddleware('password.current');
+
+    // Registro de clientes: reenviar el enlace de verificación, capturar los
+    // datos fiscales por primera vez y reintentar el alta en Facturapi.
+    Route::post('/email/verification-notification', [EmailVerificationController::class, 'resend'])
+        ->middleware('throttle:email-verification-notification');
+    Route::post('/registration/fiscal-data', [CompleteRegistrationController::class, 'store'])->middleware('throttle:company-fiscal');
+    Route::post('/registration/pac-setup/retry', [CompleteRegistrationController::class, 'retry'])->middleware('throttle:pac-setup-retry');
 
     // Clients
     Route::get('/clients', [ClientController::class, 'index']);

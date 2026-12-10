@@ -9,6 +9,7 @@ use App\Models\BillStatus;
 use App\Models\SubscriptionStatus;
 use App\Services\Bills\Data\ContractedPlan;
 use App\Services\Subscriptions\BillingCalendar;
+use App\Support\Billing\PacEnvironment;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 
@@ -55,13 +56,30 @@ class ContractedPlans
      * primero suscripciones, luego paquetes del que vence antes al que vence después
      * y, a igual vencimiento, el más antiguo.
      *
+     * Registro de clientes: el paquete de prueba (packages.is_trial) sólo
+     * cuenta en Test. Con $environment = live se omite; con test se gasta
+     * antes que cualquier otro plan, para no consumir lo comprado con
+     * facturas sin validez fiscal. Sin ambiente (null), se incluye en su
+     * orden normal (resúmenes que no dependen de una factura).
+     *
      * @return list<ContractedPlan>
      */
-    public function activeFor(int $companyId): array
+    public function activeFor(int $companyId, ?string $environment = null): array
     {
         $today = $this->calendar->today();
+        $packages = $this->packages($companyId, $today);
 
-        return [...$this->subscriptions($companyId, $today), ...$this->packages($companyId, $today)];
+        if ($environment === PacEnvironment::LIVE) {
+            $packages = array_values(array_filter($packages, fn (ContractedPlan $plan): bool => ! $plan->trial));
+        }
+
+        if ($environment === PacEnvironment::TEST) {
+            $trials = array_values(array_filter($packages, fn (ContractedPlan $plan): bool => $plan->trial));
+
+            return [...$trials, ...$this->subscriptions($companyId, $today), ...array_values(array_filter($packages, fn (ContractedPlan $plan): bool => ! $plan->trial))];
+        }
+
+        return [...$this->subscriptions($companyId, $today), ...$packages];
     }
 
     /**
@@ -83,6 +101,7 @@ class ContractedPlans
 
         $rows = DB::table(self::CHP_TABLE.' as chp')
             ->leftJoinSub($used, 'u', 'u.clients_has_packages_id', '=', 'chp.id')
+            ->join('packages as p', 'p.id', '=', 'chp.'.self::CHP_PACKAGE)
             ->where('chp.'.self::CHP_OWNER, $companyId)
             ->where('chp.status', ClientPackageStatus::Active->value)
             ->whereDate('chp.'.self::CHP_STARTS, '<=', $date)
@@ -95,6 +114,7 @@ class ContractedPlans
                 'chp.'.self::CHP_ENDS.' as expires_at',
                 'chp.'.self::CHP_TOTAL.' as total',
                 DB::raw('COALESCE(u.used, 0) as used'),
+                'p.is_trial',
             ]);
 
         return $rows->map(fn ($r) => new ContractedPlan(
@@ -104,6 +124,7 @@ class ContractedPlans
             total: (int) $r->total,
             used: (int) $r->used,
             expiresAt: CarbonImmutable::parse($r->expires_at),
+            trial: (bool) $r->is_trial,
         ))->values()->all();
     }
 

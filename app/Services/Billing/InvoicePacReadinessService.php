@@ -2,6 +2,7 @@
 
 namespace App\Services\Billing;
 
+use App\Enums\CompanyPacSetupStatus;
 use App\Enums\TaxType;
 use App\Exceptions\Billing\InvoiceFiscalSnapshotIncompleteException;
 use App\Models\Company;
@@ -105,6 +106,13 @@ class InvoicePacReadinessService
 
         array_push($errors, ...$this->companyReadiness->issuerErrors($company, $organization));
 
+        // Registro de clientes: mientras el alta automática no termine
+        // (incluido PUT /legal), la organización puede conservar el nombre
+        // único de creación; no se emite hasta que quede ready.
+        if ($company->pac_setup_status !== null && $company->pac_setup_status !== CompanyPacSetupStatus::Ready) {
+            $errors[] = $this->error('COMPANY_PAC_SETUP_NOT_READY', 'company', 'Tu organización de facturación todavía no está lista. Espera a que termine el alta (o reinténtala) antes de emitir.');
+        }
+
         if ($this->satValidator->genericClientPostalCodeMismatch($invoice->client_rfc, $invoice->client_codigo_postal, $company->postal_code)) {
             $errors[] = $this->error('CLIENT_GENERIC_POSTAL_CODE_MISMATCH', 'client_codigo_postal', "Con un RFC genérico el código postal del cliente debe ser el lugar de expedición ({$company->postal_code}).");
         }
@@ -148,6 +156,9 @@ class InvoicePacReadinessService
         } elseif (! SalePaymentRules::isMethodAvailable($invoice->payment_method)) {
             // Fase 6.28: sin complemento de pago no se timbra un CFDI PPD.
             $errors[] = $this->error('INVOICE_PPD_NOT_AVAILABLE', 'payment_method', SalePaymentRules::PPD_NOT_AVAILABLE_MESSAGE);
+        } elseif (SalePaymentRules::clientPpdBlocked($invoice->payment_method)) {
+            // Registro de clientes: el Client no timbra PPD hasta tener el REP.
+            $errors[] = $this->error(SalePaymentRules::CLIENT_PPD_NOT_AVAILABLE, 'payment_method', SalePaymentRules::CLIENT_PPD_NOT_AVAILABLE_MESSAGE);
         }
 
         // Fase 6.28: el CFDI lleva la serie y el folio del ERP; sin ellos

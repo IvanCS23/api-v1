@@ -4,6 +4,7 @@ use App\Enums\SocialProvider;
 use App\Enums\UserRole;
 use App\Enums\UserStatus;
 use App\Exceptions\SocialLoginException;
+use App\Exceptions\SocialSignupRequired;
 use App\Models\Company;
 use App\Models\SocialAccount;
 use App\Models\User;
@@ -158,12 +159,29 @@ test('Microsoft sin id_token (o ilegible) se rechaza aunque Graph traiga correo'
 
 // --- Usuario --------------------------------------------------------------
 
-test('un correo verificado sin usuario en FacturaPro no crea cuentas', function () {
+test('un correo verificado sin usuario en FacturaPro pide registro y no crea cuentas', function () {
     $service = app(SocialLoginService::class);
 
-    expect(socialSvcReason(fn () => $service->resolveUser(SocialProvider::Google, socialSvcGoogleUser('g-1', 'nadie@example.com', true))))
-        ->toBe('account_not_found')
+    try {
+        $service->resolveUser(SocialProvider::Google, socialSvcGoogleUser('g-1', 'Nadie@Example.com', true));
+        $profile = null;
+    } catch (SocialSignupRequired $e) {
+        $profile = $e->profile;
+    }
+
+    expect($profile)->not->toBeNull()
+        ->and($profile->email)->toBe('nadie@example.com')
+        ->and($profile->providerUserId)->toBe('g-1')
         ->and(User::query()->count())->toBe(0)
+        ->and(SocialAccount::query()->count())->toBe(0);
+});
+
+test('el correo de un usuario borrado no ofrece registro', function () {
+    socialSvcClient()->delete();
+    $service = app(SocialLoginService::class);
+
+    expect(socialSvcReason(fn () => $service->resolveUser(SocialProvider::Google, socialSvcGoogleUser('g-1', 'cliente@example.com', true))))
+        ->toBe('account_not_found')
         ->and(SocialAccount::query()->count())->toBe(0);
 });
 
@@ -172,7 +190,7 @@ test('solo el rol Client puede entrar', function (UserRole $role) {
     $service = app(SocialLoginService::class);
 
     expect(socialSvcReason(fn () => $service->resolveUser(SocialProvider::Google, socialSvcGoogleUser('g-1', 'cliente@example.com', true))))
-        ->toBe('role_not_allowed')
+        ->toBe('not_client')
         ->and(SocialAccount::query()->count())->toBe(0);
 })->with([
     'Admin' => [UserRole::Admin],
@@ -186,7 +204,7 @@ test('un Client inactivo no puede entrar', function () {
     $service = app(SocialLoginService::class);
 
     expect(socialSvcReason(fn () => $service->resolveUser(SocialProvider::Google, socialSvcGoogleUser('g-1', 'cliente@example.com', true))))
-        ->toBe('account_inactive');
+        ->toBe('user_inactive');
 });
 
 test('si el correo coincide con dos usuarios no se adivina la cuenta', function () {
@@ -221,7 +239,7 @@ test('el vínculo existente también respeta rol y estado', function () {
     $client->forceFill(['status' => UserStatus::Inactive])->save();
 
     expect(socialSvcReason(fn () => $service->resolveUser(SocialProvider::Google, socialSvcGoogleUser('g-1', 'cliente@example.com', true))))
-        ->toBe('account_inactive');
+        ->toBe('user_inactive');
 });
 
 test('un id vacío del proveedor se rechaza', function () {
@@ -234,51 +252,109 @@ test('un id vacío del proveedor se rechaza', function () {
 
 // --- state y código ---------------------------------------------------------
 
-test('el state sirve una sola vez y solo para su proveedor', function () {
+/** Vector del RFC 7636 (apéndice B). */
+function socialSvcVerifier(): string
+{
+    return 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk';
+}
+
+function socialSvcChallenge(): string
+{
+    return 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM';
+}
+
+test('el challenge se calcula como en el RFC 7636 (S256)', function () {
+    expect(SocialLoginService::challengeFor(socialSvcVerifier()))->toBe(socialSvcChallenge());
+});
+
+test('el state sirve una sola vez, solo para su proveedor, y devuelve su challenge', function () {
     $service = app(SocialLoginService::class);
-    $state = $service->createState(SocialProvider::Google);
-    $other = $service->createState(SocialProvider::Google);
+    $state = $service->createState(SocialProvider::Google, socialSvcChallenge());
+    $other = $service->createState(SocialProvider::Google, socialSvcChallenge());
 
     expect($state)->toHaveLength(40)
-        ->and($service->consumeState(SocialProvider::Google, $state))->toBeTrue()
-        ->and($service->consumeState(SocialProvider::Google, $state))->toBeFalse()
+        ->and($service->consumeState(SocialProvider::Google, $state))->toBe(socialSvcChallenge())
+        ->and($service->consumeState(SocialProvider::Google, $state))->toBeNull()
         // Usarlo con otro proveedor también lo consume.
-        ->and($service->consumeState(SocialProvider::Microsoft, $other))->toBeFalse()
-        ->and($service->consumeState(SocialProvider::Google, $other))->toBeFalse()
-        ->and($service->consumeState(SocialProvider::Google, ''))->toBeFalse()
-        ->and($service->consumeState(SocialProvider::Google, null))->toBeFalse()
-        ->and($service->consumeState(SocialProvider::Google, ['arreglo']))->toBeFalse();
+        ->and($service->consumeState(SocialProvider::Microsoft, $other))->toBeNull()
+        ->and($service->consumeState(SocialProvider::Google, $other))->toBeNull()
+        ->and($service->consumeState(SocialProvider::Google, ''))->toBeNull()
+        ->and($service->consumeState(SocialProvider::Google, null))->toBeNull()
+        ->and($service->consumeState(SocialProvider::Google, ['arreglo']))->toBeNull();
+});
+
+test('el state vence a los 10 minutos', function () {
+    $service = app(SocialLoginService::class);
+    $fresh = $service->createState(SocialProvider::Google, socialSvcChallenge());
+    $expired = $service->createState(SocialProvider::Google, socialSvcChallenge());
+
+    test()->travel(599)->seconds();
+    expect($service->consumeState(SocialProvider::Google, $fresh))->toBe(socialSvcChallenge());
+
+    test()->travel(2)->seconds();
+    expect($service->consumeState(SocialProvider::Google, $expired))->toBeNull();
 });
 
 test('el código de login sirve una sola vez', function () {
     $client = socialSvcClient();
     $service = app(SocialLoginService::class);
-    $code = $service->createLoginCode($client);
+    $code = $service->createLoginCode($client, SocialProvider::Google, socialSvcChallenge());
 
     expect($code)->toHaveLength(64)
-        ->and($service->consumeLoginCode($code)->is($client))->toBeTrue()
-        ->and(socialSvcReason(fn () => $service->consumeLoginCode($code)))->toBe('invalid_code');
+        ->and($service->consumeLoginCode($code, socialSvcVerifier())->user->is($client))->toBeTrue()
+        ->and(socialSvcReason(fn () => $service->consumeLoginCode($code, socialSvcVerifier())))->toBe('invalid_code');
+});
+
+test('un verifier equivocado consume el código', function () {
+    $client = socialSvcClient();
+    $service = app(SocialLoginService::class);
+    $code = $service->createLoginCode($client, SocialProvider::Google, socialSvcChallenge());
+
+    expect(socialSvcReason(fn () => $service->consumeLoginCode($code, str_repeat('a', 43))))->toBe('invalid_code')
+        ->and(socialSvcReason(fn () => $service->consumeLoginCode($code, socialSvcVerifier())))->toBe('invalid_code');
 });
 
 test('el código de login expira a los 60 segundos', function () {
     $client = socialSvcClient();
     $service = app(SocialLoginService::class);
-    $fresh = $service->createLoginCode($client);
-    $expired = $service->createLoginCode($client);
+    $fresh = $service->createLoginCode($client, SocialProvider::Google, socialSvcChallenge());
+    $expired = $service->createLoginCode($client, SocialProvider::Google, socialSvcChallenge());
 
     test()->travel(59)->seconds();
-    expect($service->consumeLoginCode($fresh)->is($client))->toBeTrue();
+    expect($service->consumeLoginCode($fresh, socialSvcVerifier())->user->is($client))->toBeTrue();
 
     test()->travel(2)->seconds();
-    expect(socialSvcReason(fn () => $service->consumeLoginCode($expired)))->toBe('invalid_code');
+    expect(socialSvcReason(fn () => $service->consumeLoginCode($expired, socialSvcVerifier())))->toBe('invalid_code');
 });
 
 test('el canje vuelve a revisar al usuario', function () {
     $client = socialSvcClient();
     $service = app(SocialLoginService::class);
-    $code = $service->createLoginCode($client);
+    $code = $service->createLoginCode($client, SocialProvider::Google, socialSvcChallenge());
 
     $client->forceFill(['status' => UserStatus::Inactive])->save();
 
-    expect(socialSvcReason(fn () => $service->consumeLoginCode($code)))->toBe('account_inactive');
+    expect(socialSvcReason(fn () => $service->consumeLoginCode($code, socialSvcVerifier())))->toBe('user_inactive');
+});
+
+test('el canje devuelve también el proveedor', function () {
+    $client = socialSvcClient();
+    $service = app(SocialLoginService::class);
+    $code = $service->createLoginCode($client, SocialProvider::Microsoft, socialSvcChallenge());
+
+    $grant = $service->consumeLoginCode($code, socialSvcVerifier());
+
+    expect($grant->user->is($client))->toBeTrue()
+        ->and($grant->provider)->toBe(SocialProvider::Microsoft);
+});
+
+test('otra cuenta del proveedor con el mismo correo no reemplaza el vínculo', function () {
+    $client = socialSvcClient();
+    $service = app(SocialLoginService::class);
+    $service->resolveUser(SocialProvider::Google, socialSvcGoogleUser('g-1', 'cliente@example.com', true));
+
+    expect(socialSvcReason(fn () => $service->resolveUser(SocialProvider::Google, socialSvcGoogleUser('g-2', 'cliente@example.com', true))))
+        ->toBe('account_conflict')
+        ->and(SocialAccount::query()->sole()->provider_user_id)->toBe('g-1')
+        ->and(SocialAccount::query()->sole()->user_id)->toBe($client->id);
 });

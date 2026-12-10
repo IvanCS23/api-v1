@@ -7,6 +7,7 @@ use App\Models\Invoice;
 use App\Services\Bills\Data\BillReservation;
 use App\Services\Bills\Data\StampBalance;
 use App\Services\Bills\Exceptions\BillingBlocked;
+use App\Support\Billing\PacEnvironment;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -43,7 +44,8 @@ class InvoiceBills
     public function assertCanIssue(Invoice $invoice): void
     {
         if ($this->enforced()) {
-            $this->bills->assertCanBill((int) $invoice->company_id, (int) $invoice->id);
+            // Registro de clientes: la prueba sólo cuenta para facturas Test.
+            $this->bills->assertCanBill((int) $invoice->company_id, (int) $invoice->id, PacEnvironment::forInvoice($invoice));
         }
     }
 
@@ -58,7 +60,7 @@ class InvoiceBills
 
         $actor = auth('api')->id();
 
-        return $this->bills->reserve((int) $invoice->company_id, (int) $invoice->id, $actor === null ? null : (int) $actor);
+        return $this->bills->reserve((int) $invoice->company_id, (int) $invoice->id, $actor === null ? null : (int) $actor, PacEnvironment::forInvoice($invoice));
     }
 
     public function release(Invoice $invoice): void
@@ -106,7 +108,7 @@ class InvoiceBills
 
     public function balanceFor(Invoice $invoice): StampBalance
     {
-        return $this->bills->balanceFor((int) $invoice->company_id);
+        return $this->bills->balanceFor((int) $invoice->company_id, PacEnvironment::forInvoice($invoice));
     }
 
     /**

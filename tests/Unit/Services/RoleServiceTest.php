@@ -57,19 +57,29 @@ test('Sales y Employee tienen todos los permisos menos users.manage, payments.* 
     'Employee' => [UserRole::Employee],
 ]);
 
-test('Client solo tiene permisos *.view, sin payments.view', function () {
+test('Client gestiona su empresa: todo menos users.manage y payments.*', function () {
+    // Registro de clientes: el dueño de la empresa factura por sí mismo.
+    // REP (payments.*) y usuarios (users.manage) siguen fuera.
     $permissions = app(RoleService::class)->permissionsFor(UserRole::Client);
     $expected = array_values(array_filter(
         Permission::cases(),
-        fn (Permission $p): bool => str_ends_with($p->value, '.view') && $p !== Permission::PaymentsView,
+        fn (Permission $p): bool => $p !== Permission::UsersManage && ! str_starts_with($p->value, 'payments.'),
     ));
 
     expect(roleServiceValues($permissions))->toBe(roleServiceValues($expected))
-        ->not->toContain(Permission::PaymentsView->value);
-
-    foreach ($permissions as $permission) {
-        expect($permission->value)->toEndWith('.view');
-    }
+        ->toContain(
+            Permission::ProductsManage->value,
+            Permission::ClientsManage->value,
+            Permission::SalesManage->value,
+            Permission::InvoicesManage->value,
+            Permission::QuotesManage->value,
+            Permission::EmployeesManage->value,
+            Permission::BillingPaymentsView->value,
+            Permission::BillsView->value,
+        )
+        ->not->toContain(Permission::UsersManage->value)
+        ->not->toContain(Permission::PaymentsView->value)
+        ->not->toContain(Permission::PaymentsManage->value);
 });
 
 test('billing_payments.view solo para Admin, Accountant y Client', function (UserRole $role, bool $allowed) {
@@ -103,7 +113,9 @@ test('allows usa el rol del usuario', function () {
     $sales = new User(['role' => UserRole::Sales->value]);
 
     expect($roles->allows($client, Permission::ProductsView))->toBeTrue()
-        ->and($roles->allows($client, Permission::ProductsManage))->toBeFalse()
+        ->and($roles->allows($client, Permission::ProductsManage))->toBeTrue()
+        ->and($roles->allows($client, Permission::UsersManage))->toBeFalse()
+        ->and($roles->allows($client, Permission::PaymentsManage))->toBeFalse()
         ->and($roles->allows($sales, Permission::ProductsManage))->toBeTrue()
         ->and($roles->allows($sales, Permission::UsersManage))->toBeFalse();
 });

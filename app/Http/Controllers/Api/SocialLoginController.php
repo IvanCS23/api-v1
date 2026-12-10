@@ -5,12 +5,15 @@ namespace App\Http\Controllers\Api;
 use App\Enums\AuditAction;
 use App\Enums\SocialProvider;
 use App\Exceptions\SocialLoginException;
+use App\Exceptions\SocialSignupRequired;
 use App\Http\Controllers\Controller;
 use App\Http\Resources\UserResource;
 use App\Models\User;
 use App\Services\AuditLogger;
 use App\Services\Auth\ApiTokenIssuer;
+use App\Services\Auth\SocialLoginGrant;
 use App\Services\Auth\SocialLoginService;
+use App\Services\Auth\SocialSignupTicket;
 use App\Services\Users\PasswordChangeSecurity;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
@@ -24,49 +27,71 @@ use Laravel\Socialite\Two\AbstractProvider;
 use Throwable;
 
 /**
- * Login social para usuarios Client:
+ * Login social para usuarios Client que ya existen (FAC-9):
  *
- * 1. GET  /api/auth/{provider}/redirect  → manda al usuario a Google/Microsoft.
- * 2. GET  /api/auth/{provider}/callback  → valida y entrega un código de un
- *    solo uso: redirige a FRONTEND_SOCIAL_CALLBACK_URL?code=..., o lo
- *    responde en JSON si esa variable está vacía (pruebas sin frontend).
- * 3. POST /api/auth/social/exchange      → cambia el código por el token,
- *    con la misma respuesta que POST /api/auth/login.
+ * 1. GET  /api/auth/{provider}/redirect?code_challenge=...  → guarda el
+ *    challenge del navegador con el `state` y manda a Google/Microsoft.
+ * 2. GET  /api/auth/{provider}/callback  → valida y redirige a
+ *    FRONTEND_URL/auth/callback con ?code= (un solo uso, 60 s) o ?error=.
+ * 3. POST /api/auth/social/exchange { code, code_verifier } → cambia el
+ *    código por el token, con la misma respuesta que POST /api/login. Si
+ *    el usuario tenía contraseña temporal, se descarta (ver
+ *    discardTemporaryPassword).
+ *
+ * El destino de las redirecciones sale solo de config('app.frontend_url');
+ * ningún parámetro de la petición lo puede cambiar.
  */
 class SocialLoginController extends Controller
 {
+    /** base64url sin relleno de un SHA-256: 43 caracteres. */
+    private const CODE_CHALLENGE_PATTERN = '/\A[A-Za-z0-9_-]{43}\z/';
+
+    /** RFC 7636, sección 4.1. */
+    private const CODE_VERIFIER_PATTERN = '/\A[A-Za-z0-9\-._~]{43,128}\z/';
+
     public function __construct(
         private readonly SocialLoginService $social,
         private readonly ApiTokenIssuer $tokens,
     ) {}
 
-    public function redirect(string $provider): RedirectResponse|JsonResponse
+    public function redirect(Request $request, string $provider): RedirectResponse|JsonResponse
     {
         $provider = $this->provider($provider);
+        $challenge = $request->query('code_challenge');
 
-        if (! $provider->isConfigured()) {
-            return $this->notConfigured();
+        if (! is_string($challenge) || preg_match(self::CODE_CHALLENGE_PATTERN, $challenge) !== 1) {
+            return response()->json([
+                'message' => 'La solicitud de inicio de sesión no es válida. Inténtalo de nuevo.',
+                'code' => 'INVALID_CODE_CHALLENGE',
+            ], 422);
         }
 
-        $state = $this->social->createState($provider);
+        if (! $provider->isConfigured()) {
+            return $this->notConfigured($provider);
+        }
+
+        $state = $this->social->createState($provider, $challenge);
 
         return $this->driver($provider)->with(['state' => $state])->redirect();
     }
 
-    public function callback(Request $request, string $provider): RedirectResponse|JsonResponse
+    public function callback(Request $request, string $provider): RedirectResponse
     {
         $provider = $this->provider($provider);
 
         if (! $provider->isConfigured()) {
-            return $this->notConfigured();
+            return $this->notConfigured($provider);
         }
 
-        if (! $this->social->consumeState($provider, $request->query('state'))) {
-            return $this->finish(['error' => 'invalid_state']);
+        $challenge = $this->social->consumeState($provider, $request->query('state'));
+
+        if ($challenge === null) {
+            return $this->toFrontend(['error' => 'provider_error']);
         }
 
-        if ($request->filled('error')) {
-            return $this->finish(['error' => 'access_denied']);
+        // El usuario canceló o el proveedor falló: no se repite su texto.
+        if ($request->has('error')) {
+            return $this->toFrontend(['error' => 'provider_error']);
         }
 
         try {
@@ -77,26 +102,30 @@ class SocialLoginController extends Controller
                 'exception' => $e::class,
             ]);
 
-            return $this->finish(['error' => 'provider_error']);
+            return $this->toFrontend(['error' => 'provider_error']);
         }
 
         try {
             $user = $this->social->resolveUser($provider, $socialUser);
+        } catch (SocialSignupRequired $e) {
+            // Registro de clientes: sin cuenta con ese correo verificado.
+            return $this->toFrontend(['code' => $this->social->createSignupCode($e->profile, $challenge)]);
         } catch (SocialLoginException $e) {
-            return $this->finish(['error' => $e->reason]);
+            return $this->toFrontend(['error' => SocialLoginException::frontendCode($e->reason)]);
         }
 
-        return $this->finish(['code' => $this->social->createLoginCode($user)]);
+        return $this->toFrontend(['code' => $this->social->createLoginCode($user, $provider, $challenge)]);
     }
 
     public function exchange(Request $request): JsonResponse
     {
         $data = $request->validate([
             'code' => ['required', 'string', 'max:128'],
+            'code_verifier' => ['required', 'string', 'regex:'.self::CODE_VERIFIER_PATTERN],
         ]);
 
         try {
-            $user = $this->social->consumeLoginCode($data['code']);
+            $grant = $this->social->consumeLoginCode($data['code'], $data['code_verifier']);
         } catch (SocialLoginException $e) {
             return response()->json([
                 'message' => $e->getMessage(),
@@ -104,12 +133,29 @@ class SocialLoginController extends Controller
             ], 422);
         }
 
-        $plainToken = DB::transaction(function () use ($user, $request): string {
+        // Registro de clientes: el correo verificado no tiene cuenta. El
+        // ticket vuelve en el cuerpo (nunca en la URL) con el correo y el
+        // nombre para prellenar /registro/social.
+        if ($grant instanceof SocialSignupTicket) {
+            return response()->json([
+                'status' => 'signup_required',
+                'signup_token' => $grant->token,
+                'email' => $grant->email,
+                'name' => $grant->name,
+            ]);
+        }
+
+        // Mismo emisor y misma respuesta que POST /api/login. El usuario se
+        // bloquea para que la temporal y el token cambien juntos.
+        [$user, $plainToken] = DB::transaction(function () use ($grant, $request): array {
+            /** @var User $user */
+            $user = User::query()->whereKey($grant->user->getKey())->lockForUpdate()->firstOrFail();
+
             if ($user->must_change_password === true) {
-                $this->discardTemporaryPassword($user, $request);
+                $this->discardTemporaryPassword($user, $grant, $request);
             }
 
-            return $this->tokens->issue($user, $request->ip());
+            return [$user, $this->tokens->issue($user, $request->ip())];
         });
 
         return response()->json([
@@ -120,16 +166,15 @@ class SocialLoginController extends Controller
 
     /**
      * Un Client con contraseña temporal que entra por Google o Microsoft no
-     * la conoce, y password.current lo dejaría bloqueado (PUT /me/password
-     * pide la actual). Su proveedor ya lo identificó, así que la temporal se
-     * reemplaza por una al azar que nadie conoce: deja de servir en
-     * /api/login, igual que los enlaces de recuperación pendientes. Si quiere
-     * volver a usar contraseña, la restablece por correo.
+     * la necesita: su proveedor ya lo identificó. La temporal se reemplaza
+     * por una al azar que nadie conoce (no se devuelve, registra ni envía) y
+     * se borran sus enlaces de recuperación pendientes. Para volver a entrar
+     * con contraseña usa "¿Olvidó su contraseña?".
      */
-    private function discardTemporaryPassword(User $user, Request $request): void
+    private function discardTemporaryPassword(User $user, SocialLoginGrant $grant, Request $request): void
     {
         $user->forceFill([
-            'password' => Hash::make(Str::random(64)),
+            'password' => Hash::make(Str::password(64)),
             'must_change_password' => false,
             'password_changed_at' => now(),
         ])->save();
@@ -137,7 +182,10 @@ class SocialLoginController extends Controller
         PasswordChangeSecurity::forgetResetTokensFor($user->email);
 
         // Sin usuario autenticado en el canje: el actor es el propio usuario.
-        AuditLogger::record($user, AuditAction::PasswordChanged, $request, ['source' => 'social_login'], $user);
+        AuditLogger::record($user, AuditAction::TemporaryPasswordDiscarded, $request, [
+            'source' => 'social_login',
+            'provider' => $grant->provider->value,
+        ], $user);
     }
 
     private function provider(string $provider): SocialProvider
@@ -164,35 +212,19 @@ class SocialLoginController extends Controller
     }
 
     /**
-     * @param  array{code?: string, error?: string}  $params
+     * @param  array{code: string}|array{error: string}  $params
      */
-    private function finish(array $params): RedirectResponse|JsonResponse
+    private function toFrontend(array $params): RedirectResponse
     {
-        $frontendUrl = config('services.social_login.frontend_callback_url');
+        $callbackUrl = rtrim((string) config('app.frontend_url'), '/').'/auth/callback';
 
-        if (filled($frontendUrl)) {
-            $separator = str_contains($frontendUrl, '?') ? '&' : '?';
-
-            return redirect()->away($frontendUrl.$separator.http_build_query($params));
-        }
-
-        if (isset($params['code'])) {
-            return response()->json(['code' => $params['code']]);
-        }
-
-        $reason = $params['error'] ?? 'provider_error';
-
-        return response()->json([
-            'message' => SocialLoginException::messageFor($reason),
-            'code' => mb_strtoupper($reason),
-        ], 422);
+        return redirect()->away($callbackUrl.'?'.http_build_query($params));
     }
 
-    private function notConfigured(): JsonResponse
+    private function notConfigured(SocialProvider $provider): RedirectResponse
     {
-        return response()->json([
-            'message' => 'Este proveedor de inicio de sesión no está configurado.',
-            'code' => 'SOCIAL_PROVIDER_NOT_CONFIGURED',
-        ], 503);
+        Log::warning('social_login.provider_not_configured', ['provider' => $provider->value]);
+
+        return $this->toFrontend(['error' => 'provider_error']);
     }
 }

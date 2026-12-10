@@ -21,6 +21,8 @@ final readonly class ContractedPlan
         public ?int $total,
         public int $used,
         public ?CarbonImmutable $expiresAt,
+        // Registro de clientes: paquete de prueba; sólo se consume en Test.
+        public bool $trial = false,
     ) {}
 
     public function isUnlimited(): bool

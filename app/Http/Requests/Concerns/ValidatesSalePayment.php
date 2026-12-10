@@ -4,6 +4,8 @@ namespace App\Http\Requests\Concerns;
 
 use App\Support\Billing\SalePaymentRules;
 use App\Support\Sat\SatCatalog;
+use Illuminate\Contracts\Validation\Validator as ValidatorContract;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\Validator;
 
@@ -11,9 +13,14 @@ use Illuminate\Validation\Validator;
  * Fase 6.25: forma y método de pago de la venta (ver SalePaymentRules).
  * La compatibilidad PPD ↔ 99 se evalúa sobre la combinación final: lo que
  * llega en el payload y, en una edición, lo que la venta ya tenía.
+ *
+ * Registro de clientes: un Client no guarda PPD. Responde 422 con
+ * `code: CLIENT_PPD_NOT_AVAILABLE` además del error de payment_method.
  */
 trait ValidatesSalePayment
 {
+    private bool $clientPpdBlocked = false;
+
     /** @return array<string, mixed> */
     protected function paymentRules(): array
     {
@@ -53,12 +60,32 @@ trait ValidatesSalePayment
             $form = $this->exists('payment_form') ? $this->input('payment_form') : $currentForm;
             $method = $this->exists('payment_method') ? $this->input('payment_method') : $currentMethod;
 
+            if (SalePaymentRules::clientPpdBlocked($method, $this->user('api'))) {
+                $this->clientPpdBlocked = true;
+                $validator->errors()->add('payment_method', SalePaymentRules::CLIENT_PPD_NOT_AVAILABLE_MESSAGE);
+
+                return;
+            }
+
             $violation = SalePaymentRules::violation($form, $method);
 
             if ($violation !== null) {
                 $validator->errors()->add('payment_form', SalePaymentRules::message($violation));
             }
         });
+    }
+
+    protected function failedValidation(ValidatorContract $validator): void
+    {
+        if (! $this->clientPpdBlocked) {
+            parent::failedValidation($validator);
+        }
+
+        throw new HttpResponseException(response()->json([
+            'message' => SalePaymentRules::CLIENT_PPD_NOT_AVAILABLE_MESSAGE,
+            'code' => SalePaymentRules::CLIENT_PPD_NOT_AVAILABLE,
+            'errors' => $validator->errors()->toArray(),
+        ], 422));
     }
 
     /**

@@ -43,10 +43,14 @@ class BillService
         return Company::query()->whereKey($actor->company_id)->sole();
     }
 
-    public function balanceFor(Company|int $company): StampBalance
+    /**
+     * Registro de clientes: con $environment (test/live) es el saldo que
+     * puede gastar una factura de ese ambiente (la prueba sólo en Test).
+     */
+    public function balanceFor(Company|int $company, ?string $environment = null): StampBalance
     {
         return StampBalance::fromPlans(
-            $this->plans->activeFor($this->id($company)),
+            $this->plans->activeFor($this->id($company), $environment),
             (int) config('bills.low_balance_percent', 20),
         );
     }
@@ -64,11 +68,11 @@ class BillService
      * @throws StampsExhausted si los paquetes vigentes ya no tienen facturas
      * @throws InvoiceAlreadyBilled si la factura ya consumió su timbre
      */
-    public function reserve(Company|int $company, ?int $invoiceId = null, ?int $issuedBy = null): BillReservation
+    public function reserve(Company|int $company, ?int $invoiceId = null, ?int $issuedBy = null, ?string $environment = null): BillReservation
     {
         $companyId = $this->id($company);
 
-        $bill = DB::transaction(function () use ($companyId, $invoiceId, $issuedBy) {
+        $bill = DB::transaction(function () use ($companyId, $invoiceId, $issuedBy, $environment) {
             // Serializa las reservas de la misma empresa para no gastar dos veces la última factura.
             Company::query()->whereKey($companyId)->lockForUpdate()->firstOrFail();
 
@@ -76,7 +80,7 @@ class BillService
                 return $existing;
             }
 
-            $plans = $this->plans->activeFor($companyId);
+            $plans = $this->plans->activeFor($companyId, $environment);
             $balance = StampBalance::fromPlans($plans, (int) config('bills.low_balance_percent', 20));
 
             if (! $balance->hasPlan) {
@@ -109,7 +113,7 @@ class BillService
             return $bill;
         });
 
-        return new BillReservation($bill->fresh('status'), $this->balanceFor($companyId));
+        return new BillReservation($bill->fresh('status'), $this->balanceFor($companyId, $environment));
     }
 
     /**
@@ -119,7 +123,7 @@ class BillService
      * @throws NoActivePlan
      * @throws StampsExhausted
      */
-    public function assertCanBill(Company|int $company, ?int $invoiceId = null): void
+    public function assertCanBill(Company|int $company, ?int $invoiceId = null, ?string $environment = null): void
     {
         $companyId = $this->id($company);
 
@@ -127,7 +131,7 @@ class BillService
             return;
         }
 
-        $balance = $this->balanceFor($companyId);
+        $balance = $this->balanceFor($companyId, $environment);
 
         if (! $balance->hasPlan) {
             throw new NoActivePlan($balance);

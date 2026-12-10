@@ -90,11 +90,14 @@ class InvoicePolicy
             && $this->roles->allows($user, Permission::InvoicesManage);
     }
 
-    /** Fase 6.30: enviar el CFDI por correo no cambia el estado fiscal; Ventas también. */
+    /**
+     * Fase 6.30: enviar el CFDI por correo no cambia el estado fiscal; Ventas
+     * también. Registro de clientes: y el Client, dueño de la empresa.
+     */
     public function sendEmail(User $user, Invoice $invoice): bool
     {
         return $user->company_id === $invoice->company_id
-            && in_array($user->role, [UserRole::Admin, UserRole::Accountant, UserRole::Sales], true)
+            && in_array($user->role, [UserRole::Admin, UserRole::Accountant, UserRole::Sales, UserRole::Client], true)
             && $this->roles->allows($user, Permission::InvoicesManage);
     }
 
@@ -105,9 +108,10 @@ class InvoicePolicy
             && $this->roles->allows($user, Permission::InvoicesManage);
     }
 
+    /** Registro de clientes: el Client timbra y cancela los CFDI de su empresa. */
     private function canManagePac(User $user, Invoice $invoice): bool
     {
         return $user->company_id === $invoice->company_id
-            && in_array($user->role, [UserRole::Admin, UserRole::Accountant], true);
+            && in_array($user->role, [UserRole::Admin, UserRole::Accountant, UserRole::Client], true);
     }
 }

@@ -204,7 +204,8 @@ class PackagePurchaseService
             throw new BillingException('account_inactive');
         }
 
-        if (! $package->is_active) {
+        // Registro de clientes: el paquete de prueba no se compra.
+        if (! $package->is_active || $package->is_trial) {
             throw new BillingException('package_not_available');
         }
 

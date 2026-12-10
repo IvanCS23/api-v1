@@ -14,6 +14,9 @@ use LogicException;
  * Con usuario es un cambio desde la API (source = api); sin usuario, un
  * comando del operador (source = console). La metadata no puede contener
  * llaves: se rechaza cualquier valor con forma de llave secreta.
+ *
+ * Registro de clientes: quien llama puede indicar el source (el alta
+ * automática usa self_registration); sin él se aplica la regla anterior.
  */
 final class FacturapiOrganizationAuditor
 {
@@ -24,6 +27,7 @@ final class FacturapiOrganizationAuditor
         FacturapiOrganizationAuditAction $action,
         ?User $user = null,
         array $metadata = [],
+        ?string $source = null,
     ): FacturapiOrganizationAudit {
         $encoded = (string) json_encode($metadata, JSON_UNESCAPED_UNICODE);
 
@@ -36,7 +40,7 @@ final class FacturapiOrganizationAuditor
             'company_id' => $companyId,
             'organization_id' => $organizationId,
             'user_id' => $user?->id,
-            'source' => $user === null ? FacturapiOrganizationAudit::SOURCE_CONSOLE : FacturapiOrganizationAudit::SOURCE_API,
+            'source' => $source ?? ($user === null ? FacturapiOrganizationAudit::SOURCE_CONSOLE : FacturapiOrganizationAudit::SOURCE_API),
             'action' => $action,
             'metadata' => $metadata,
             'created_at' => now(),

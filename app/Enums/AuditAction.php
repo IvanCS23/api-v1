@@ -19,4 +19,17 @@ enum AuditAction: string
     case PaymentIssued = 'payment_issued';
     // Fase 6.35: se pidió cancelar el REP; metadata con motivo y estado.
     case PaymentCancellationRequested = 'payment_cancellation_requested';
+    // FAC-9: un Client con contraseña temporal entró con Google o Microsoft
+    // y la temporal se reemplazó por una al azar; metadata con source y provider.
+    case TemporaryPasswordDiscarded = 'temporary_password_discarded';
+
+    // Registro de clientes: alguien creó su cuenta (y su empresa); metadata
+    // con source (email o el proveedor social). Y la verificación del correo.
+    case UserSelfRegistered = 'user_self_registered';
+
+    case EmailVerified = 'email_verified';
+
+    // Registro de clientes: el client capturó por primera vez los datos
+    // fiscales de su empresa (/registro/completar); metadata con los campos.
+    case CompanyFiscalDataCompleted = 'company_fiscal_data_completed';
 }

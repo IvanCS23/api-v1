@@ -7,6 +7,7 @@ use App\Enums\CompanyFiscalProvider;
 use App\Enums\CompanyIntegrationStatus;
 use App\Enums\CompanyLanguage;
 use App\Enums\CompanyMode;
+use App\Enums\CompanyPacSetupStatus;
 use App\Enums\CompanyStatus;
 use App\Enums\CompanyTheme;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
@@ -85,6 +86,8 @@ class Company extends Model
             'logo_updated_at' => 'immutable_datetime',
             'auto_email_invoices' => 'bool',
             'decimal_precision' => 'int',
+            'pac_setup_status' => CompanyPacSetupStatus::class,
+            'pac_setup_updated_at' => 'immutable_datetime',
         ];
     }
 
@@ -95,6 +98,15 @@ class Company extends Model
                 $company->uuid = (string) Str::uuid();
             }
         });
+    }
+
+    /**
+     * Registro de clientes: ya tiene los datos fiscales mínimos del emisor
+     * (los que pide /registro/completar).
+     */
+    public function hasFiscalIdentity(): bool
+    {
+        return filled($this->rfc) && filled($this->legal_name) && filled($this->fiscal_regime) && filled($this->postal_code);
     }
 
     /** Fase 6.27: organización de Facturapi donde timbra la empresa. */
