@@ -30,9 +30,13 @@ use App\Policies\QuotePolicy;
 use App\Policies\SaleItemPolicy;
 use App\Policies\SalePolicy;
 use App\Policies\UserPolicy;
+use App\Services\Library\ContractedPlansPaidPlanChecker;
+use App\Services\Library\Contracts\PaidPlanChecker;
+use App\Services\Library\LibraryAccess;
 use App\Services\Security\PwnedPasswordVerifier;
 use App\Support\Tenant\CurrentTenant;
 use Carbon\CarbonImmutable;
+use Illuminate\Auth\Access\Response as AuthResponse;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Contracts\Validation\UncompromisedVerifier;
 use Illuminate\Http\Client\Factory as HttpFactory;
@@ -61,6 +65,10 @@ class AppServiceProvider extends ServiceProvider
         // un evento propio en el log. Es extend y no singleton porque el
         // proveedor de validación es diferido y registraría el suyo después.
         $this->app->extend(UncompromisedVerifier::class, fn ($verifier, $app) => new PwnedPasswordVerifier($app[HttpFactory::class]));
+
+        // Biblioteca: el contenido de paga se abre con un plan comprado
+        // vigente, según ContractedPlans (FAC-22).
+        $this->app->bind(PaidPlanChecker::class, ContractedPlansPaidPlanChecker::class);
     }
 
     /**
@@ -102,6 +110,13 @@ class AppServiceProvider extends ServiceProvider
         Gate::policy(Bill::class, BillPolicy::class);
         Gate::policy(User::class, UserPolicy::class);
         Gate::policy(Company::class, CompanyPolicy::class);
+
+        // Biblioteca: escribir el contenido global (recursos, categorías y
+        // tips) sólo el operador de la plataforma (users.is_platform_admin),
+        // nunca el admin de una empresa.
+        Gate::define('manage-library', fn (User $user): AuthResponse => $this->app->make(LibraryAccess::class)->canManage($user)
+            ? AuthResponse::allow()
+            : AuthResponse::deny('Sólo el operador de la plataforma puede editar la biblioteca.'));
     }
 
     /** Limita acciones PAC por usuario y factura, además del throttle API general. */

@@ -26,6 +26,8 @@ class UserResource extends JsonResource
             'position' => $this->position,
             'branch' => $this->branch,
             'must_change_password' => $this->must_change_password,
+            // Biblioteca: el frontend muestra la edición sólo al operador.
+            'is_platform_admin' => (bool) $this->is_platform_admin,
             'password_changed_at' => $this->password_changed_at,
             'last_login_at' => $this->last_login_at,
             'created_at' => $this->created_at,

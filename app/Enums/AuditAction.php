@@ -32,4 +32,11 @@ enum AuditAction: string
     // Registro de clientes: el client capturó por primera vez los datos
     // fiscales de su empresa (/registro/completar); metadata con los campos.
     case CompanyFiscalDataCompleted = 'company_fiscal_data_completed';
+
+    // Biblioteca: se dio o se quitó el permiso de operador de la plataforma
+    // (users.is_platform_admin) con `php artisan platform:admin`; metadata
+    // con source = console.
+    case PlatformAdminGranted = 'platform_admin_granted';
+
+    case PlatformAdminRevoked = 'platform_admin_revoked';
 }

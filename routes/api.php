@@ -17,10 +17,14 @@ use App\Http\Controllers\Api\InvoiceBusinessActionController;
 use App\Http\Controllers\Api\InvoiceController;
 use App\Http\Controllers\Api\InvoiceItemController;
 use App\Http\Controllers\Api\InvoicePacActionController;
+use App\Http\Controllers\Api\Library\LibraryController;
 use App\Http\Controllers\Api\MercadoPagoWebhookController;
 use App\Http\Controllers\Api\MyPasswordController;
 use App\Http\Controllers\Api\PasswordRecoveryController;
 use App\Http\Controllers\Api\PaymentController;
+use App\Http\Controllers\Api\Platform\PlatformLibraryCategoryController;
+use App\Http\Controllers\Api\Platform\PlatformLibraryController;
+use App\Http\Controllers\Api\Platform\PlatformTipController;
 use App\Http\Controllers\Api\ProductController;
 use App\Http\Controllers\Api\QuoteController;
 use App\Http\Controllers\Api\QuoteItemController;
@@ -271,4 +275,34 @@ Route::middleware(['auth:api', 'active', 'password.current', 'throttle:120,1'])-
     // Invoice items (solo lectura, anidados bajo una factura)
     Route::get('/invoices/{invoice}/items', [InvoiceItemController::class, 'index']);
     Route::get('/invoices/{invoice}/items/{item}', [InvoiceItemController::class, 'show']);
+
+    // Biblioteca y tips: contenido global de FacturaPro. Lectura para
+    // cualquier usuario activo; lo de paga sólo con plan comprado vigente.
+    Route::prefix('library')->group(function () {
+        Route::get('/', [LibraryController::class, 'index']);
+        Route::get('/categories', [LibraryController::class, 'categories']);
+        Route::get('/types', [LibraryController::class, 'types']);
+        Route::get('/tips', [LibraryController::class, 'tips']);
+        Route::get('/tips/daily', [LibraryController::class, 'dailyTip']);
+        Route::get('/{id}', [LibraryController::class, 'show'])->whereNumber('id');
+    });
+
+    // Biblioteca: escritura sólo del operador de la plataforma
+    // (users.is_platform_admin, `php artisan platform:admin`). El admin de
+    // una empresa recibe 403 (Gate manage-library en cada Form Request y
+    // en los destroy: así corre después de active y password.current).
+    Route::prefix('platform/library')->group(function () {
+        Route::post('/', [PlatformLibraryController::class, 'store']);
+        Route::put('/{id}', [PlatformLibraryController::class, 'update'])->whereNumber('id');
+        Route::delete('/{id}', [PlatformLibraryController::class, 'destroy'])->whereNumber('id');
+
+        Route::post('/categories', [PlatformLibraryCategoryController::class, 'store']);
+        Route::put('/categories/{id}', [PlatformLibraryCategoryController::class, 'update'])->whereNumber('id');
+        Route::delete('/categories/{id}', [PlatformLibraryCategoryController::class, 'destroy'])->whereNumber('id');
+
+        Route::get('/tips', [PlatformTipController::class, 'index']);
+        Route::post('/tips', [PlatformTipController::class, 'store']);
+        Route::put('/tips/{id}', [PlatformTipController::class, 'update'])->whereNumber('id');
+        Route::delete('/tips/{id}', [PlatformTipController::class, 'destroy'])->whereNumber('id');
+    });
 });

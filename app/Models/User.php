@@ -72,6 +72,9 @@ class User extends Authenticatable
             'password_changed_at' => 'datetime',
             'last_login_at' => 'datetime',
             'accepted_terms_at' => 'datetime',
+            // Biblioteca: operador de la plataforma. A propósito fuera de
+            // $fillable: sólo lo cambia `php artisan platform:admin` (forceFill).
+            'is_platform_admin' => 'boolean',
         ];
     }
 
