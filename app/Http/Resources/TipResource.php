@@ -19,6 +19,8 @@ class TipResource extends JsonResource
     {
         return [
             'id' => $this->id,
+            // Pantallas de 0873b08: título y contenido (null en tips anteriores).
+            'title' => $this->title,
             'content' => $this->content,
             'category' => $this->whenLoaded('category', fn () => $this->category === null ? null : [
                 'id' => $this->category->id,

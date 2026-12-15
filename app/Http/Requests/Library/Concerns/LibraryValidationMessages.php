@@ -32,6 +32,7 @@ trait LibraryValidationMessages
             'category_id' => 'categoría',
             'type' => 'tipo',
             'name' => 'nombre',
+            'title' => 'título',
             'content' => 'contenido',
             'search' => 'búsqueda',
             'per_page' => 'por página',

@@ -36,7 +36,11 @@ class PlatformTipController extends Controller
 
     public function store(StoreTipRequest $request): JsonResponse
     {
-        $tip = $this->library->createTip((int) $request->validated('library_category_id'), $request->validated('content'));
+        $tip = $this->library->createTip(
+            (int) $request->validated('library_category_id'),
+            $request->validated('content'),
+            $request->validated('title'),
+        );
 
         return (new TipResource($tip->load('category:id,name')))->response()->setStatusCode(201);
     }

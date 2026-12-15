@@ -11,6 +11,7 @@ use App\Models\User;
 use App\Services\Library\Exceptions\CategoryInUse;
 use App\Services\Library\Exceptions\PaidResourceLocked;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\DB;
 
@@ -34,8 +35,50 @@ class LibraryService
      */
     public function list(User $user, array $filters = [], int $perPage = 15): LengthAwarePaginator
     {
+        $page = $this->filtered($filters)->paginate(min(max($perPage, 1), 50));
+        $canPaid = $this->access->canViewPaid($user);
+
+        // Pantalla de Recursos (0873b08): cada tarjeta lleva una descripción
+        // corta. Sale del primer párrafo del contenido y nunca de un recurso
+        // bloqueado; el contenido completo no viaja en la lista.
+        $page->getCollection()->each(function (Library $r) use ($canPaid): void {
+            $locked = $r->isPaid() && ! $canPaid;
+            $r->setAttribute('locked', $locked);
+            $r->setAttribute('summary', $locked ? null : $this->summaryOf((string) $r->content));
+            unset($r->content);
+        });
+
+        return $page;
+    }
+
+    /**
+     * Lista para administrar (sólo el operador, que ve todo): con contenido y
+     * sin candado. La usa Administración › Recursos.
+     *
+     * @param  array{category_id?: int|null, type?: string|null, search?: string|null}  $filters
+     */
+    public function manageList(array $filters = [], int $perPage = 50): LengthAwarePaginator
+    {
+        $page = $this->filtered($filters)->paginate(min(max($perPage, 1), 50));
+        $page->getCollection()->each(fn (Library $r) => $r->setAttribute('locked', false));
+
+        return $page;
+    }
+
+    /** Primer párrafo del contenido, a lo más 160 caracteres. */
+    public function summaryOf(string $content): string
+    {
+        $paragraph = trim((string) preg_split('/\R\s*\R/u', trim($content))[0]);
+        $paragraph = (string) preg_replace('/\s+/u', ' ', $paragraph);
+
+        return mb_strlen($paragraph) > 160 ? rtrim(mb_substr($paragraph, 0, 159)).'…' : $paragraph;
+    }
+
+    /** @param array{category_id?: int|null, type?: string|null, search?: string|null} $filters */
+    protected function filtered(array $filters): Builder
+    {
         $query = Library::query()
-            ->select(['id', 'library_category_id', 'library_type_id', 'name', 'created_at', 'updated_at'])
+            ->select(['id', 'library_category_id', 'library_type_id', 'name', 'content', 'created_at', 'updated_at'])
             ->with(['category:id,name', 'type:id,name'])
             ->orderBy('name')
             ->orderBy('id');
@@ -51,11 +94,7 @@ class LibraryService
             $query->where('name', 'like', $term);
         }
 
-        $page = $query->paginate(min(max($perPage, 1), 50));
-        $canPaid = $this->access->canViewPaid($user);
-        $page->getCollection()->each(fn (Library $r) => $r->setAttribute('locked', $r->isPaid() && ! $canPaid));
-
-        return $page;
+        return $query;
     }
 
     /**
@@ -173,16 +212,22 @@ class LibraryService
         });
     }
 
-    public function createTip(int $categoryId, string $content): Tip
+    /** El título lo exige la API (StoreTipRequest); aquí es opcional por los tips anteriores. */
+    public function createTip(int $categoryId, string $content, ?string $title = null): Tip
     {
-        return Tip::query()->create(['library_category_id' => $categoryId, 'content' => trim($content)]);
+        return Tip::query()->create([
+            'library_category_id' => $categoryId,
+            'title' => $title === null ? null : trim($title),
+            'content' => trim($content),
+        ]);
     }
 
-    /** @param array{library_category_id?: int, content?: string} $data */
+    /** @param array{library_category_id?: int, title?: string, content?: string} $data */
     public function updateTip(Tip $tip, array $data): Tip
     {
         $tip->fill(array_filter([
             'library_category_id' => $data['library_category_id'] ?? null,
+            'title' => isset($data['title']) ? trim($data['title']) : null,
             'content' => isset($data['content']) ? trim($data['content']) : null,
         ], fn ($v) => $v !== null))->save();
 

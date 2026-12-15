@@ -21,6 +21,7 @@ class StoreTipRequest extends FormRequest
     {
         return [
             'library_category_id' => [...$this->presence(), 'integer', Rule::exists('library_category', 'id')],
+            'title' => [...$this->presence(), 'string', 'min:1', 'max:155'],
             'content' => [...$this->presence(), 'string', 'min:1', 'max:1000'],
         ];
     }

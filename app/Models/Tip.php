@@ -10,7 +10,7 @@ class Tip extends Model
 {
     protected $table = 'tips';
 
-    protected $fillable = ['library_category_id', 'content'];
+    protected $fillable = ['library_category_id', 'title', 'content'];
 
     public function category(): BelongsTo
     {

@@ -292,6 +292,7 @@ Route::middleware(['auth:api', 'active', 'password.current', 'throttle:120,1'])-
     // una empresa recibe 403 (Gate manage-library en cada Form Request y
     // en los destroy: así corre después de active y password.current).
     Route::prefix('platform/library')->group(function () {
+        Route::get('/', [PlatformLibraryController::class, 'index']);
         Route::post('/', [PlatformLibraryController::class, 'store']);
         Route::put('/{id}', [PlatformLibraryController::class, 'update'])->whereNumber('id');
         Route::delete('/{id}', [PlatformLibraryController::class, 'destroy'])->whereNumber('id');

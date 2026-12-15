@@ -35,6 +35,11 @@ class LibraryResource extends JsonResource
                 'label' => $type->label(),
             ],
             'locked' => (bool) ($this->resource->getAttribute('locked') ?? false),
+            // Sólo en la lista: descripción corta (null si está bloqueado).
+            'summary' => $this->when(
+                array_key_exists('summary', $this->resource->getAttributes()),
+                fn () => $this->resource->getAttribute('summary'),
+            ),
             'content' => $this->when(
                 array_key_exists('content', $this->resource->getAttributes()),
                 fn () => $this->content,
