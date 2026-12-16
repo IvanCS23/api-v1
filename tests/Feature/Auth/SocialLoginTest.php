@@ -309,11 +309,15 @@ test('sin credenciales del proveedor el callback vuelve al frontend con provider
 
 test('el callback rechaza a un usuario que no es Client', function (UserRole $role) {
     socialHttpConfigure();
-    socialHttpClient(['role' => $role]);
+    $user = socialHttpClient(['role' => $role]);
     socialHttpFakeGoogle();
+    Log::spy();
 
-    expect(socialHttpError(socialHttpCallback()))->toBe('not_client')
-        ->and(SocialAccount::query()->count())->toBe(0);
+    // El frontend recibe el error genérico; el motivo real queda en el log.
+    expect(socialHttpError(socialHttpCallback()))->toBe('invalid_credentials')
+        ->and(SocialAccount::query()->count())->toBe(0)
+        ->and($user->fresh()->api_token)->toBeNull();
+    Log::shouldHaveReceived('warning')->once()->with('social_login.not_client', ['user_id' => $user->id, 'provider' => 'google']);
 })->with([
     'Admin' => [UserRole::Admin],
     'Accountant' => [UserRole::Accountant],
@@ -437,7 +441,7 @@ test('el canje tiene la misma forma que POST /api/login', function () {
 
     $social = socialHttpLogin()->assertOk()->json();
     app('auth')->forgetGuards();
-    $password = postJson('/api/login', ['email' => 'cliente@example.com', 'password' => 'Clave-Cliente-2026'])->assertOk()->json();
+    $password = postJson('/api/login', ['email' => 'cliente@example.com', 'password' => 'Clave-Cliente-2026', 'portal' => 'app'])->assertOk()->json();
 
     expect(array_keys($social))->toBe(array_keys($password))
         ->and(array_keys($social['user']))->toBe(array_keys($password['user']))
@@ -532,9 +536,22 @@ test('el canje vuelve a revisar al usuario', function (Closure $change, string $
     expect(User::withTrashed()->find($client->id)->api_token)->toBeNull();
 })->with([
     'desactivado' => [fn (User $user) => $user->forceFill(['status' => UserStatus::Inactive])->save(), 'USER_INACTIVE'],
-    'cambió de rol' => [fn (User $user) => $user->forceFill(['role' => UserRole::Sales])->save(), 'NOT_CLIENT'],
+    'cambió de rol' => [fn (User $user) => $user->forceFill(['role' => UserRole::Sales])->save(), 'INVALID_CREDENTIALS'],
     'borrado' => [fn (User $user) => $user->delete(), 'ACCOUNT_NOT_FOUND'],
 ]);
+
+test('si el usuario ya no es Client, el canje responde el mismo mensaje que credenciales incorrectas', function () {
+    socialHttpConfigure();
+    $client = socialHttpClient();
+    socialHttpFakeGoogle();
+    $loginCode = socialHttpCode(socialHttpCallback());
+    $client->forceFill(['role' => UserRole::Admin])->save();
+
+    socialHttpExchange($loginCode)->assertUnprocessable()->assertExactJson([
+        'message' => 'Las credenciales proporcionadas son incorrectas.',
+        'code' => 'INVALID_CREDENTIALS',
+    ]);
+});
 
 test('el canje tiene límite de 10 intentos por minuto', function () {
     foreach (range(1, 10) as $attempt) {
@@ -594,14 +611,14 @@ test('tras el canje la contraseña temporal ya no sirve en POST /api/login', fun
     socialHttpClient(['must_change_password' => true]);
 
     // Antes del login social, la temporal sí funcionaba.
-    postJson('/api/login', ['email' => 'cliente@example.com', 'password' => 'Clave-Cliente-2026'])->assertOk();
+    postJson('/api/login', ['email' => 'cliente@example.com', 'password' => 'Clave-Cliente-2026', 'portal' => 'app'])->assertOk();
     app('auth')->forgetGuards();
 
     $socialToken = socialHttpLogin()->assertOk()->json('token');
     app('auth')->forgetGuards();
 
     // /api/login responde credenciales inválidas con 422 (así está desde la 6.32).
-    postJson('/api/login', ['email' => 'cliente@example.com', 'password' => 'Clave-Cliente-2026'])
+    postJson('/api/login', ['email' => 'cliente@example.com', 'password' => 'Clave-Cliente-2026', 'portal' => 'app'])
         ->assertUnprocessable()
         ->assertJsonPath('errors.email.0', 'Las credenciales proporcionadas son incorrectas.')
         ->assertJsonMissingPath('token');
@@ -626,7 +643,7 @@ test('sin contraseña temporal el canje no toca la contraseña ni la recuperaci�
         ->and(AuditLog::query()->count())->toBe(0);
 
     app('auth')->forgetGuards();
-    postJson('/api/login', ['email' => 'cliente@example.com', 'password' => 'Clave-Cliente-2026'])->assertOk();
+    postJson('/api/login', ['email' => 'cliente@example.com', 'password' => 'Clave-Cliente-2026', 'portal' => 'app'])->assertOk();
 });
 
 test('después de descartar la temporal, la recuperación por correo sigue funcionando', function () {
@@ -654,7 +671,7 @@ test('después de descartar la temporal, la recuperación por correo sigue funci
     ])->assertOk();
 
     app('auth')->forgetGuards();
-    postJson('/api/login', ['email' => 'cliente@example.com', 'password' => 'Nueva-Clave-2026A'])
+    postJson('/api/login', ['email' => 'cliente@example.com', 'password' => 'Nueva-Clave-2026A', 'portal' => 'app'])
         ->assertOk()
         ->assertJsonPath('user.must_change_password', false);
 });
@@ -704,7 +721,7 @@ test('redirect y callback admiten 20 peticiones por minuto por IP', function () 
 
     // Otra IP tiene su propio contador, y el login con contraseña no se ve afectado.
     $this->withServerVariables(['REMOTE_ADDR' => '10.0.0.2'])->get('/api/auth/google/redirect')->assertUnprocessable();
-    postJson('/api/login', ['email' => 'nadie@example.com', 'password' => 'x'])->assertUnprocessable();
+    postJson('/api/login', ['email' => 'nadie@example.com', 'password' => 'x', 'portal' => 'app'])->assertUnprocessable();
 
     $this->travel(61)->seconds();
     get('/api/auth/google/redirect')->assertUnprocessable();
@@ -713,7 +730,7 @@ test('redirect y callback admiten 20 peticiones por minuto por IP', function () 
 test('el login con contraseña sigue igual, también para un Client', function () {
     $client = socialHttpClient();
 
-    $response = postJson('/api/login', ['email' => 'cliente@example.com', 'password' => 'Clave-Cliente-2026'])
+    $response = postJson('/api/login', ['email' => 'cliente@example.com', 'password' => 'Clave-Cliente-2026', 'portal' => 'app'])
         ->assertOk()
         ->assertJsonPath('user.email', 'cliente@example.com');
     $token = $response->json('token');
@@ -724,7 +741,7 @@ test('el login con contraseña sigue igual, también para un Client', function (
         ->and(SocialAccount::query()->count())->toBe(0);
 
     app('auth')->forgetGuards();
-    postJson('/api/login', ['email' => 'cliente@example.com', 'password' => 'equivocada'])
+    postJson('/api/login', ['email' => 'cliente@example.com', 'password' => 'equivocada', 'portal' => 'app'])
         ->assertUnprocessable()
         ->assertJsonPath('errors.email.0', 'Las credenciales proporcionadas son incorrectas.');
 });
@@ -732,7 +749,7 @@ test('el login con contraseña sigue igual, también para un Client', function (
 test('el login social reemplaza el token del login con contraseña, igual que un segundo login', function () {
     socialHttpConfigure();
     socialHttpClient();
-    $passwordToken = postJson('/api/login', ['email' => 'cliente@example.com', 'password' => 'Clave-Cliente-2026'])->json('token');
+    $passwordToken = postJson('/api/login', ['email' => 'cliente@example.com', 'password' => 'Clave-Cliente-2026', 'portal' => 'app'])->json('token');
     app('auth')->forgetGuards();
 
     $socialToken = socialHttpLogin()->json('token');

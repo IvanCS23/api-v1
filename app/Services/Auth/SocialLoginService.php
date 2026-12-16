@@ -22,7 +22,8 @@ use Laravel\Socialite\Contracts\User as SocialiteUser;
  *   callback entrega un código de registro (ticket de 10 min atado al mismo
  *   code_challenge) y la cuenta la crea POST /api/register/social.
  * - Solo el rol Client puede entrar por esta vía; los demás roles siguen
- *   con correo y contraseña.
+ *   con correo y contraseña. El frontend recibe el error genérico de
+ *   credenciales incorrectas; el motivo real queda en el log.
  * - El correo debe venir verificado por el proveedor. En Microsoft, una
  *   cuenta de empresa necesita la notificación `xms_edov` (el dominio del
  *   correo es de esa empresa); sin ella se rechaza.
@@ -109,7 +110,7 @@ final class SocialLoginService
 
         if ($linked !== null) {
             $user = $linked->user;
-            $this->assertCanLogin($user);
+            $this->assertCanLogin($user, $provider);
 
             $linked->forceFill(['email' => $email, 'last_used_at' => now()])->save();
 
@@ -132,7 +133,7 @@ final class SocialLoginService
         }
 
         $user = $this->findUserByEmail($email);
-        $this->assertCanLogin($user);
+        $this->assertCanLogin($user, $provider);
 
         // El usuario ya tiene otra cuenta de este proveedor (otro id con el
         // mismo correo verificado): el vínculo no se reemplaza.
@@ -254,22 +255,25 @@ final class SocialLoginService
 
         // Se vuelve a revisar: el usuario pudo desactivarse, borrarse o
         // cambiar de rol entre el callback y el canje.
-        $this->assertCanLogin($user);
+        $provider = SocialProvider::from($stored['provider']);
+        $this->assertCanLogin($user, $provider);
 
-        return new SocialLoginGrant($user, SocialProvider::from($stored['provider']));
+        return new SocialLoginGrant($user, $provider);
     }
 
     /**
      * @throws SocialLoginException
      */
-    public function assertCanLogin(?User $user): void
+    public function assertCanLogin(?User $user, SocialProvider $provider): void
     {
         if ($user === null) {
             throw new SocialLoginException('account_not_found');
         }
 
         if ($user->role !== UserRole::Client) {
-            throw new SocialLoginException('not_client');
+            Log::warning('social_login.not_client', ['user_id' => $user->id, 'provider' => $provider->value]);
+
+            throw new SocialLoginException('invalid_credentials');
         }
 
         if ($user->status !== UserStatus::Active) {

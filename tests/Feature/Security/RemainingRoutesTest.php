@@ -49,7 +49,7 @@ test('con un token inválido y sin Accept: 401 en JSON', function () {
 test('un error de validación sin Accept: 422 en JSON, sin redirección', function () {
     $response = $this->post('/api/login', ['email' => 'no-es-correo']);
 
-    $response->assertUnprocessable()->assertJsonValidationErrors(['email', 'password']);
+    $response->assertUnprocessable()->assertJsonValidationErrors(['email', 'password', 'portal']);
     expect($response->headers->get('Location'))->toBeNull();
 });
 

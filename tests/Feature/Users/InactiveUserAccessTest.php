@@ -101,7 +101,7 @@ test('al desactivarlo se revoca su token y reactivarlo exige iniciar sesión otr
     inactiveUserRequest($memberToken)->getJson('/api/clients')->assertUnauthorized();
 
     app('auth')->forgetGuards();
-    $newToken = $this->postJson('/api/login', ['email' => $member->email, 'password' => 'contraseña-del-empleado'])
+    $newToken = $this->postJson('/api/login', ['email' => $member->email, 'password' => 'contraseña-del-empleado', 'portal' => 'app'])
         ->assertOk()
         ->json('token');
 

@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Enums\LoginPortal;
 use App\Enums\UserStatus;
 use App\Http\Controllers\Controller;
 use App\Http\Resources\UserResource;
@@ -10,6 +11,8 @@ use App\Services\Auth\ApiTokenIssuer;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
 class AuthController extends Controller
@@ -18,17 +21,28 @@ class AuthController extends Controller
 
     /**
      * Authenticate the user and return an API token.
+     *
+     * Con la contraseña correcta en un portal que no es el de su rol, la
+     * respuesta es la de credenciales incorrectas. attemptWhen revisa el
+     * portal antes de iniciar sesión: no toca al usuario (ni re-hashea su
+     * contraseña) y tarda lo mismo que una contraseña incorrecta.
      */
     public function login(Request $request): JsonResponse
     {
         $request->validate([
             'email' => ['required', 'email'],
             'password' => ['required', 'string'],
+            'portal' => ['required', Rule::enum(LoginPortal::class)],
         ]);
 
-        if (! Auth::guard('web')->attempt($request->only('email', 'password'))) {
+        $portal = LoginPortal::from($request->input('portal'));
+
+        if (! Auth::guard('web')->attemptWhen(
+            $request->only('email', 'password'),
+            fn (User $user): bool => $this->belongsToPortal($user, $portal),
+        )) {
             throw ValidationException::withMessages([
-                'email' => ['Las credenciales proporcionadas son incorrectas.'],
+                'email' => [LoginPortal::INVALID_CREDENTIALS_MESSAGE],
             ]);
         }
 
@@ -72,5 +86,17 @@ class AuthController extends Controller
         $user->forceFill(['api_token' => null])->save();
 
         return response()->json(['message' => 'Sesión cerrada correctamente.']);
+    }
+
+    /** El motivo real sólo queda en el log, sin correo ni contraseña. */
+    private function belongsToPortal(User $user, LoginPortal $portal): bool
+    {
+        if ($portal->allows($user->role)) {
+            return true;
+        }
+
+        Log::warning('auth.portal_mismatch', ['user_id' => $user->id, 'portal' => $portal->value]);
+
+        return false;
     }
 }

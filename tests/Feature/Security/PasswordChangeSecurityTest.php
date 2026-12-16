@@ -61,7 +61,7 @@ test('iniciar sesión por la API con un hash que se re-hashea no cambia password
     $user->forceFill(['password' => Hash::make('password', ['rounds' => 5])])->saveQuietly();
     expect(Hash::needsRehash($user->fresh()->password))->toBeTrue();
 
-    $this->postJson('/api/login', ['email' => $user->email, 'password' => 'password'])->assertOk();
+    $this->postJson('/api/login', ['email' => $user->email, 'password' => 'password', 'portal' => 'app'])->assertOk();
 
     expect(Hash::needsRehash($user->fresh()->password))->toBeFalse()
         ->and($user->fresh()->password_changed_at->toDateTimeString())->toBe('2026-01-01 00:00:00');

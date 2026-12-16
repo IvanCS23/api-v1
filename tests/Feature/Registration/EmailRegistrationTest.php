@@ -175,7 +175,7 @@ test('si otra empresa ya usa ese correo de contacto, la nueva queda sin correo d
 test('quien se registró inicia sesión con su contraseña', function () {
     $this->postJson('/api/register', registrationPayload())->assertCreated();
 
-    $this->postJson('/api/login', ['email' => 'ana@example.com', 'password' => 'Facturas-Seguras-2026!'])
+    $this->postJson('/api/login', ['email' => 'ana@example.com', 'password' => 'Facturas-Seguras-2026!', 'portal' => 'app'])
         ->assertOk()
         ->assertJsonPath('user.role', 'client');
 });

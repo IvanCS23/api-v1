@@ -190,7 +190,7 @@ test('solo el rol Client puede entrar', function (UserRole $role) {
     $service = app(SocialLoginService::class);
 
     expect(socialSvcReason(fn () => $service->resolveUser(SocialProvider::Google, socialSvcGoogleUser('g-1', 'cliente@example.com', true))))
-        ->toBe('not_client')
+        ->toBe('invalid_credentials')
         ->and(SocialAccount::query()->count())->toBe(0);
 })->with([
     'Admin' => [UserRole::Admin],

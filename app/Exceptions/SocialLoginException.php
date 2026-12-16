@@ -2,6 +2,7 @@
 
 namespace App\Exceptions;
 
+use App\Enums\LoginPortal;
 use RuntimeException;
 
 /**
@@ -14,7 +15,7 @@ class SocialLoginException extends RuntimeException
 {
     /** Únicos valores de ?error= que recibe el frontend. */
     public const FRONTEND_ERRORS = [
-        'not_client',
+        'invalid_credentials',
         'account_not_found',
         'email_not_verified',
         'user_inactive',
@@ -36,7 +37,7 @@ class SocialLoginException extends RuntimeException
     {
         return match ($reason) {
             'account_not_found' => 'No existe una cuenta de FacturaPro con ese correo. Pide a un administrador que te dé de alta.',
-            'not_client' => 'El inicio de sesión con Google o Microsoft solo está disponible para cuentas de cliente.',
+            'invalid_credentials' => LoginPortal::INVALID_CREDENTIALS_MESSAGE,
             'user_inactive' => 'Esta cuenta se encuentra desactivada. Contacta a un administrador.',
             'email_not_verified' => 'El proveedor no confirmó que ese correo te pertenece.',
             'account_conflict' => 'Tu usuario ya está vinculado a otra cuenta de este proveedor.',

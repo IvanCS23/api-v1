@@ -154,7 +154,7 @@ test('POST /api/register/social crea empresa, client verificado, vínculo y prue
     $this->withToken($response->json('token'))->getJson('/api/user')->assertOk()->assertJsonPath('user.id', $user->id);
 
     // Con contraseña no entra: nadie la conoce.
-    postJson('/api/login', ['email' => 'nueva@example.com', 'password' => 'password'])->assertUnprocessable();
+    postJson('/api/login', ['email' => 'nueva@example.com', 'password' => 'password', 'portal' => 'app'])->assertUnprocessable();
 });
 
 test('después del registro, el login social entra normal por el vínculo', function () {
@@ -227,14 +227,14 @@ test('el correo se registró en el intervalo: 409 EMAIL_TAKEN sin crear nada', f
         ->and(SocialAccount::query()->count())->toBe(0);
 });
 
-test('usuario existente con otro rol sigue not_client', function () {
+test('usuario existente con otro rol recibe el error genérico', function () {
     $company = Company::factory()->create();
     User::factory()->create(['company_id' => $company->id, 'email' => 'admin@example.com', 'role' => UserRole::Admin]);
     signupFakeGoogle('admin@example.com', 'g-admin');
 
     $location = (string) signupCallback()->headers->get('Location');
     parse_str((string) parse_url($location, PHP_URL_QUERY), $query);
-    expect($query)->toBe(['error' => 'not_client'])
+    expect($query)->toBe(['error' => 'invalid_credentials'])
         ->and(Company::query()->count())->toBe(1);
 });
 

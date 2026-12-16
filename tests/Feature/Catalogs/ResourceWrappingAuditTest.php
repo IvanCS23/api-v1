@@ -36,6 +36,7 @@ test('withoutWrapping no afecta el contrato de /api/login ni /api/user (UserReso
     $login = $this->postJson('/api/login', [
         'email' => 'wrap-audit@example.com',
         'password' => 'password',
+        'portal' => 'app',
     ]);
 
     $login->assertOk()->assertJsonStructure(['token', 'user' => ['id', 'name', 'email', 'company']]);

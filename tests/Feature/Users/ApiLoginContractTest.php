@@ -31,7 +31,7 @@ function phase632LoginUser(array $attributes = []): User
 
 function phase632Login(string $password = 'Clave-Login-2026', string $email = 'login@example.com')
 {
-    return test()->postJson('/api/login', ['email' => $email, 'password' => $password]);
+    return test()->postJson('/api/login', ['email' => $email, 'password' => $password, 'portal' => 'app']);
 }
 
 test('la configuración de auth de la que depende el login sigue en su lugar', function () {
