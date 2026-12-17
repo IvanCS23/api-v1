@@ -23,16 +23,16 @@ use Illuminate\Support\Str;
  *   (si ninguna otra empresa lo usa ya: la columna es única) y el alta en
  *   Facturapi en pending.
  * - Usuario client activo, con la fecha en que aceptó los términos.
- * - Paquete de prueba (TrialPackageService).
  * - $within: pasos extra dentro de la misma transacción (el vínculo social).
+ *
+ * El paquete de prueba no se otorga aquí: lo activa el cliente
+ * (TrialPackageService::activate).
  *
  * Sin contraseña (registro social) se guarda una al azar que nadie conoce,
  * como al descartar la temporal en FAC-9.
  */
 final class SelfRegistrationService
 {
-    public function __construct(private readonly TrialPackageService $trials) {}
-
     /**
      * @param  array{first_name: string, last_name: string, email: string, phone: string}  $person
      * @param  (Closure(User): void)|null  $within
@@ -73,8 +73,6 @@ final class SelfRegistrationService
                     'accepted_terms_at' => now(),
                     'email_verified_at' => $emailVerified ? now() : null,
                 ])->save();
-
-                $this->trials->grant($company, $user);
 
                 if ($within !== null) {
                     $within($user);

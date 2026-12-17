@@ -178,7 +178,7 @@ return [
     |--------------------------------------------------------------------------
     |
     | - trial_days: vigencia del paquete de prueba (3 facturas en Test),
-    |   contando el día del registro.
+    |   contando el día en que el cliente la activa.
     | - self_registration_daily_org_limit: organizaciones de Facturapi que el
     |   alta automática crea por día en total (todas las empresas). Al llegar
     |   al tope, el job espera al día siguiente y lo registra en el log.

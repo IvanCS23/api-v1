@@ -5,7 +5,6 @@ use App\Enums\UserRole;
 use App\Enums\UserStatus;
 use App\Models\ClientPackage;
 use App\Models\Company;
-use App\Models\Package;
 use App\Models\User;
 use App\Notifications\VerifyEmailNotification;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -16,8 +15,9 @@ use Illuminate\Support\Facades\RateLimiter;
 
 /*
  * Registro de clientes con correo: POST /api/register crea la empresa (sin
- * datos fiscales), el usuario client activo sin verificar y la prueba;
- * envía el enlace de verificación en cola y devuelve el token como el login.
+ * datos fiscales), el usuario client activo sin verificar (la prueba la
+ * activa después el cliente); envía el enlace de verificación en cola y
+ * devuelve el token como el login.
  */
 
 const REGISTER_FRONTEND = 'http://127.0.0.1:3000';
@@ -53,7 +53,7 @@ function registrationMailedToken(User $user): string
     return (string) $token;
 }
 
-test('registro exitoso: empresa sin datos fiscales, client activo sin verificar, prueba y token de sesión', function () {
+test('registro exitoso: empresa sin datos fiscales, client activo sin verificar, sin prueba y con token de sesión', function () {
     $response = $this->postJson('/api/register', registrationPayload(['email' => '  Ana@Example.com ']))
         ->assertCreated()
         ->assertJsonStructure(['token', 'user' => ['id', 'email', 'role', 'company']])
@@ -80,9 +80,10 @@ test('registro exitoso: empresa sin datos fiscales, client activo sin verificar,
         ->and($company->pac_setup_status)->toBe(CompanyPacSetupStatus::Pending)
         ->and($company->facturapiOrganization)->toBeNull();
 
-    $trial = ClientPackage::query()->where('company_id', $company->id)->sole();
-    expect($trial->stamps_total)->toBe(3)
-        ->and($trial->package_id)->toBe(Package::query()->where('code', Package::TRIAL_CODE)->value('id'));
+    // La prueba ya no se otorga al registrarse: POST /api/billing/trial/activate.
+    expect(ClientPackage::query()->count())->toBe(0)
+        ->and(DB::table('orders')->count())->toBe(0)
+        ->and(DB::table('company_trials')->count())->toBe(0);
 
     // El token devuelto sirve como el del login.
     $this->withToken($response->json('token'))->getJson('/api/user')->assertOk()->assertJsonPath('user.id', $user->id);

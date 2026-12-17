@@ -134,6 +134,8 @@ Route::middleware(['auth:api', 'active', 'password.current', 'throttle:120,1'])-
     // FAC-21: saldo de facturas de la empresa y su historial de timbres (tabla bills).
     Route::get('/billing/stamps', [BillController::class, 'stamps']);
     Route::get('/billing/bills', [BillController::class, 'index']);
+    // Registro de clientes: "Activar prueba" (sólo client, una vez por empresa).
+    Route::post('/billing/trial/activate', [BillController::class, 'activateTrial'])->middleware('throttle:10,1');
 
     // User security actions
     Route::patch('/users/{id}/password', [UserSecurityController::class, 'changePassword']);

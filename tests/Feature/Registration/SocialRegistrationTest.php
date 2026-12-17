@@ -9,6 +9,7 @@ use App\Models\SocialAccount;
 use App\Models\User;
 use App\Notifications\VerifyEmailNotification;
 use App\Services\Auth\SocialLoginService;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Notification;
 use Laravel\Socialite\Facades\Socialite;
@@ -22,8 +23,8 @@ use function Pest\Laravel\postJson;
  * Registro de clientes con Google/Microsoft: si el callback no encuentra
  * usuario, crea un ticket de registro (caché, un solo uso, 10 min) atado al
  * code_challenge PKCE. El canje responde signup_required y
- * POST /api/register/social crea la empresa, el client verificado, el
- * vínculo y la prueba.
+ * POST /api/register/social crea la empresa, el client verificado y
+ * el vínculo (la prueba la activa después el cliente).
  */
 const SIGNUP_VERIFIER = 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk';
 const SIGNUP_CHALLENGE = 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM';
@@ -122,7 +123,7 @@ test('el canje del código de registro exige el verifier del navegador', functio
     postJson('/api/auth/social/exchange', ['code' => $code, 'code_verifier' => SIGNUP_VERIFIER])->assertUnprocessable();
 });
 
-test('POST /api/register/social crea empresa, client verificado, vínculo y prueba, con contraseña inutilizable', function () {
+test('POST /api/register/social crea empresa, client verificado y vínculo, sin prueba y con contraseña inutilizable', function () {
     $token = signupToken();
 
     $response = postJson('/api/register/social', signupPayload($token))
@@ -146,7 +147,8 @@ test('POST /api/register/social crea empresa, client verificado, vínculo y prue
         ->and($company->rfc)->toBeNull()
         ->and($company->pac_setup_status)->toBe(CompanyPacSetupStatus::Pending)
         ->and(SocialAccount::query()->where('user_id', $user->id)->where('provider', 'google')->value('provider_user_id'))->toBe('g-new')
-        ->and(ClientPackage::query()->where('company_id', $company->id)->value('stamps_total'))->toBe(3);
+        ->and(ClientPackage::query()->count())->toBe(0)
+        ->and(DB::table('company_trials')->count())->toBe(0);
 
     // El correo ya lo verificó Google: no se manda enlace.
     Notification::assertNotSentTo($user, VerifyEmailNotification::class);

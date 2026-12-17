@@ -142,8 +142,11 @@ test('GET /api/billing/stamps informa la prueba vigente para el aviso de modo pr
         ->assertJsonPath('trial.expires_at', app(BillingCalendar::class)->today()->addDays(29)->toDateString());
 });
 
-test('GET /api/billing/stamps sin prueba devuelve trial null', function () {
+test('GET /api/billing/stamps sin prueba la informa como disponible y no activa', function () {
     [, $user] = trialSetup();
 
-    actingAs($user, 'api')->getJson('/api/billing/stamps')->assertOk()->assertJsonPath('trial', null);
+    actingAs($user, 'api')->getJson('/api/billing/stamps')->assertOk()
+        ->assertJsonPath('trial.active', false)
+        ->assertJsonPath('trial.status', 'available')
+        ->assertJsonPath('stamp_balance.has_plan', false);
 });
