@@ -9,12 +9,14 @@ use App\Enums\SubscriptionStatusCode;
 use App\Enums\UserRole;
 use App\Enums\UserStatus;
 use App\Exceptions\BillingException;
+use App\Models\Company;
 use App\Models\Order;
 use App\Models\Package;
 use App\Models\Subscription;
 use App\Models\SubscriptionStatus;
 use App\Models\User;
 use App\Services\Payments\PaymentService;
+use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Throwable;
@@ -24,10 +26,18 @@ use Throwable;
  * Mercado Pago confirma el pago por webhook (MercadoPagoWebhookService).
  *
  * - Paquete (Básico, Empresario): pago único con Checkout Pro.
- * - Suscripción (Premium): preapproval con cobro cada 12 meses.
+ * - Suscripción (Premium): preapproval con cobro cada 12 meses. A lo más
+ *   una por empresa, la contrate el client que sea.
  */
 class PackagePurchaseService
 {
+    /**
+     * Un checkout de Premium pendiente de otro client de la empresa bloquea
+     * uno nuevo durante este tiempo; después se da por abandonado y se
+     * reemplaza. Si aun así se paga, el webhook lo trata como cobro duplicado.
+     */
+    public const PENDING_CHECKOUT_HOURS = 24;
+
     public function __construct(
         private readonly MercadoPagoClient $mercadoPago,
         private readonly SubscriptionService $subscriptions,
@@ -86,7 +96,7 @@ class PackagePurchaseService
                     'pending' => config('services.mercadopago.back_url'),
                     'failure' => config('services.mercadopago.back_url'),
                 ],
-                'auto_return' => 'approved',
+                ...$this->autoReturn(),
             ], $method), "order-{$order->id}");
         } catch (Throwable $e) {
             $this->failOrder($order, $e);
@@ -103,14 +113,23 @@ class PackagePurchaseService
     private function startSubscription(User $user, Package $package): array
     {
         [$subscription, $order] = DB::transaction(function () use ($user, $package): array {
+            // Dos clients de la empresa a la vez: la fila de la empresa
+            // ordena sus checkouts (aunque todavía no haya suscripciones).
+            Company::query()->whereKey($user->company_id)->lockForUpdate()->first();
+
             $current = $this->subscriptions->currentFor($user, lock: true);
 
             if ($current?->hasStatus(SubscriptionStatusCode::Active)) {
                 throw new BillingException('subscription_exists');
             }
 
-            // Un checkout abandonado no debe bloquear uno nuevo.
             if ($current?->hasStatus(SubscriptionStatusCode::Pending)) {
+                // El checkout reciente de otro client sigue en curso.
+                if ($current->user_id !== $user->id && ! $this->isAbandoned($current)) {
+                    throw new BillingException('subscription_pending');
+                }
+
+                // Uno abandonado (propio o viejo) no debe bloquear uno nuevo.
                 $this->subscriptions->cancelPending($current);
             }
 
@@ -167,14 +186,35 @@ class PackagePurchaseService
     }
 
     /**
+     * Regreso automático a back_urls.success tras un pago aprobado. Mercado
+     * Pago lo rechaza (400 invalid_auto_return) si la URL no es pública, como
+     * http://localhost en desarrollo; ahí se omite y Mercado Pago muestra un
+     * botón para volver al sitio.
+     *
+     * @return array<string, string>
+     */
+    private function autoReturn(): array
+    {
+        return str_starts_with((string) config('services.mercadopago.back_url'), 'https://')
+            ? ['auto_return' => 'approved']
+            : [];
+    }
+
+    private function isAbandoned(Subscription $pending): bool
+    {
+        return $pending->created_at !== null
+            && $pending->created_at->lt(now()->subHours(self::PENDING_CHECKOUT_HOURS));
+    }
+
+    /**
      * Pide a Mercado Pago cancelar los preapproval de las suscripciones
-     * vencidas del usuario. Es de mejor esfuerzo: si falla, se registra y el
+     * vencidas de la empresa. Es de mejor esfuerzo: si falla, se registra y el
      * checkout continúa (el webhook tampoco activaría ese cobro tardío).
      */
     private function cancelExpiredPreapprovals(User $user): void
     {
         Subscription::query()
-            ->where('user_id', $user->id)
+            ->where('company_id', $user->company_id)
             ->where('subscription_status_id', SubscriptionStatus::idFor(SubscriptionStatusCode::Expired))
             ->whereNotNull('mp_preapproval_id')
             ->get()
@@ -227,6 +267,34 @@ class PackagePurchaseService
     }
 
     /**
+     * Qué respondió Mercado Pago cuando rechaza la petición: código HTTP,
+     * error, mensaje y causas. Sólo el cuerpo de la respuesta, que no trae
+     * el access token (va en el encabezado de la petición, no se registra).
+     *
+     * @return array<string, mixed>
+     */
+    private function providerError(Throwable $e): array
+    {
+        if (! $e instanceof RequestException) {
+            return [];
+        }
+
+        $body = $e->response->json();
+        $body = is_array($body) ? $body : [];
+        $causes = is_array($body['cause'] ?? null) ? $body['cause'] : [];
+
+        return [
+            'provider_status' => $e->response->status(),
+            'provider_error' => is_string($body['error'] ?? null) ? $body['error'] : null,
+            'provider_message' => is_string($body['message'] ?? null) ? $body['message'] : null,
+            'provider_causes' => array_values(array_filter(array_map(
+                fn (mixed $cause): ?string => is_array($cause) && is_string($cause['description'] ?? null) ? $cause['description'] : null,
+                $causes,
+            ))),
+        ];
+    }
+
+    /**
      * @throws BillingException
      */
     private function failOrder(Order $order, Throwable $e): never
@@ -236,6 +304,7 @@ class PackagePurchaseService
         Log::warning('billing.mercadopago_checkout_failed', [
             'order_id' => $order->id,
             'exception' => $e::class,
+            ...$this->providerError($e),
         ]);
 
         throw new BillingException('payment_provider_error');

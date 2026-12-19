@@ -25,7 +25,7 @@ use Illuminate\Validation\ValidationException;
  * GET   /api/billing/packages              catálogo
  * POST  /api/billing/checkout              {package: "basico"|"empresario"|"premium",
  *                                           payment_method?: PaymentTypeKey (solo paquetes)}
- * GET   /api/billing/me                    saldo, suscripción y órdenes recientes
+ * GET   /api/billing/me                    saldo y plan de la empresa; órdenes del usuario
  * PATCH /api/billing/subscription/auto-renew  {enabled: bool}
  */
 class BillingController extends Controller

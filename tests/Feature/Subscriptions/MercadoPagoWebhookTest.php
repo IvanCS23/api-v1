@@ -34,15 +34,15 @@ beforeEach(function () {
     ]);
 });
 
-// Regla de negocio en todas las pruebas de este archivo: un usuario nunca
-// queda con dos suscripciones activas.
+// Regla de negocio en todas las pruebas de este archivo: una empresa nunca
+// queda con dos suscripciones activas (y por lo tanto tampoco un usuario).
 afterEach(function () {
-    $activePerUser = Subscription::query()
+    $activePerCompany = Subscription::query()
         ->where('subscription_status_id', SubscriptionStatus::idFor(SubscriptionStatusCode::Active))
-        ->pluck('user_id')
+        ->pluck('company_id')
         ->countBy();
 
-    expect($activePerUser->filter(fn (int $total): bool => $total > 1)->all())->toBe([]);
+    expect($activePerCompany->filter(fn (int $total): bool => $total > 1)->all())->toBe([]);
 });
 
 function mpWebhookSend(string $type, string $dataId, string $secret = 'secreto-webhook')
@@ -436,6 +436,7 @@ test('el cobro de una suscripción cancelada con otra activa se registra pero no
 
     Log::shouldHaveReceived('warning')->once()->with('billing.payment_on_duplicate_subscription', [
         'user_id' => $client->id,
+        'company_id' => $client->company_id,
         'subscription_id' => $abandoned->id,
         'active_subscription_id' => $active->id,
         'order_id' => $order->id,
@@ -544,6 +545,7 @@ test('el cobro tardío de una vencida con otra activa se registra pero no la rea
 
     Log::shouldHaveReceived('warning')->once()->with('billing.payment_on_duplicate_subscription', [
         'user_id' => $client->id,
+        'company_id' => $client->company_id,
         'subscription_id' => $expired->id,
         'active_subscription_id' => $active->id,
         'order_id' => $order->id,
@@ -608,6 +610,7 @@ test('el primer cobro de una pendiente con otra activa la cancela y no la activa
 
     Log::shouldHaveReceived('warning')->once()->with('billing.payment_on_duplicate_subscription', [
         'user_id' => $client->id,
+        'company_id' => $client->company_id,
         'subscription_id' => $pending->id,
         'active_subscription_id' => $active->id,
         'order_id' => $order->id,
@@ -615,6 +618,62 @@ test('el primer cobro de una pendiente con otra activa la cancela y no la activa
         'mp_preapproval_id' => 'pre-b',
         'previous_status' => 'pending',
     ]);
+});
+
+test('el cobro de un Premium de otro client de la empresa con uno activo se registra, se cancela y no se activa', function () {
+    Log::spy();
+    $buyer = User::factory()->client()->create();
+    $colleague = User::factory()->client()->create(['company_id' => $buyer->company_id]);
+    $active = mpWebhookSubscription($buyer, [
+        'subscription_status_id' => SubscriptionStatus::idFor(SubscriptionStatusCode::Active),
+        'start_date' => '2026-11-25',
+        'end_date' => '2027-11-24',
+        'mp_preapproval_id' => 'pre-a',
+    ], OrderStatus::Paid);
+    $duplicate = mpWebhookSubscription($colleague, ['mp_preapproval_id' => 'pre-b']);
+    mpWebhookFakeCharge('888060', ['preapproval_id' => 'pre-b']);
+    Http::fake(['https://api.mercadopago.com/preapproval/*' => Http::response(['status' => 'cancelled'])]);
+
+    mpWebhookSend('subscription_authorized_payment', '7060')->assertOk();
+    mpWebhookSend('subscription_authorized_payment', '7060')->assertOk();
+
+    $order = Order::query()->findOrFail($duplicate->order_id);
+
+    expect($duplicate->fresh()->hasStatus(SubscriptionStatusCode::Cancelled))->toBeTrue()
+        ->and($order->status)->toBe(OrderStatus::Paid)
+        ->and($order->mp_payment_id)->toBe('888060')
+        ->and($active->fresh()->hasStatus(SubscriptionStatusCode::Active))->toBeTrue()
+        ->and(Subscription::query()->where('company_id', $buyer->company_id)
+            ->where('subscription_status_id', SubscriptionStatus::idFor(SubscriptionStatusCode::Active))->count())->toBe(1);
+
+    expect(Http::recorded(fn ($request): bool => $request->method() === 'PUT'
+        && $request->url() === 'https://api.mercadopago.com/preapproval/pre-b'))->toHaveCount(1);
+
+    Log::shouldHaveReceived('warning')->once()->with('billing.payment_on_duplicate_subscription', [
+        'user_id' => $colleague->id,
+        'company_id' => $buyer->company_id,
+        'subscription_id' => $duplicate->id,
+        'active_subscription_id' => $active->id,
+        'order_id' => $order->id,
+        'mp_payment_id' => '888060',
+        'mp_preapproval_id' => 'pre-b',
+        'previous_status' => 'pending',
+    ]);
+});
+
+test('un Premium activo de otra empresa no impide activar el primer cobro', function () {
+    mpWebhookSubscription(User::factory()->client()->create(), [
+        'subscription_status_id' => SubscriptionStatus::idFor(SubscriptionStatusCode::Active),
+        'start_date' => '2026-11-25',
+        'end_date' => '2027-11-24',
+        'mp_preapproval_id' => 'pre-ajena',
+    ], OrderStatus::Paid);
+    $pending = mpWebhookSubscription(User::factory()->client()->create());
+    mpWebhookFakeCharge('888070');
+
+    mpWebhookSend('subscription_authorized_payment', '7070')->assertOk();
+
+    expect($pending->fresh()->hasStatus(SubscriptionStatusCode::Active))->toBeTrue();
 });
 
 test('vencida que cobra tarde y luego un checkout pendiente pagado: una sola activa', function () {

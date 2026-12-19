@@ -1,9 +1,11 @@
 <?php
 
+use App\Enums\ClientPackageStatus;
 use App\Enums\OrderKind;
 use App\Enums\OrderStatus;
 use App\Enums\SubscriptionStatusCode;
 use App\Enums\UserRole;
+use App\Models\ClientPackage;
 use App\Models\Order;
 use App\Models\Package;
 use App\Models\Subscription;
@@ -206,7 +208,7 @@ test('un segundo Premium con uno activo responde 409', function () {
 
     actingAs($client, 'api')->postJson('/api/billing/checkout', ['package' => 'premium'])
         ->assertStatus(409)
-        ->assertExactJson(['message' => 'Ya tienes una suscripción anual activa.', 'code' => 'SUBSCRIPTION_EXISTS']);
+        ->assertExactJson(['message' => 'Tu empresa ya tiene una suscripción anual activa.', 'code' => 'SUBSCRIPTION_EXISTS']);
 
     expect(Subscription::query()->count())->toBe(1)
         ->and(Order::query()->count())->toBe(0);
@@ -466,3 +468,229 @@ test('Premium no admite payment_method', function () {
         ->and(Order::query()->count())->toBe(0);
     Http::assertNothingSent();
 });
+
+// --- planes por empresa: los ve todo el equipo y hay a lo más un Premium ----
+
+/** Otro usuario de la misma empresa que $user. */
+function billingHttpColleague(User $user, UserRole $role = UserRole::Client): User
+{
+    return User::factory()->create(['role' => $role, 'company_id' => $user->company_id]);
+}
+
+/** Paquete vigente comprado (y pagado) por $user. */
+function billingHttpPaidPackage(User $user, string $code = 'empresario'): ClientPackage
+{
+    $package = Package::query()->where('code', $code)->sole();
+    $order = Order::create([
+        'user_id' => $user->id,
+        'company_id' => $user->company_id,
+        'package_id' => $package->id,
+        'kind' => OrderKind::Package,
+        'status' => OrderStatus::Paid,
+        'amount' => $package->price,
+        'currency' => 'MXN',
+        'paid_at' => now(),
+    ]);
+
+    return ClientPackage::create([
+        'user_id' => $user->id,
+        'company_id' => $user->company_id,
+        'package_id' => $package->id,
+        'order_id' => $order->id,
+        'status' => ClientPackageStatus::Active,
+        'stamps_total' => (int) $package->stamps,
+        'start_date' => '2026-11-01',
+        'end_date' => '2027-10-31',
+    ]);
+}
+
+test('el segundo client de la empresa ve el plan que compró el primero', function () {
+    $buyer = User::factory()->client()->create();
+    $subscription = billingHttpActivePremium($buyer);
+    $package = billingHttpPaidPackage($buyer);
+    $colleague = billingHttpColleague($buyer);
+
+    $me = actingAs($colleague, 'api')->getJson('/api/billing/me')->assertOk();
+
+    expect($me->json('subscription.id'))->toBe($subscription->id)
+        ->and($me->json('subscription.package'))->toBe('Premium')
+        ->and($me->json('subscription.status'))->toBe('active')
+        ->and($me->json('balance.unlimited'))->toBeTrue()
+        ->and($me->json('balance.packages'))->toHaveCount(1)
+        ->and($me->json('balance.packages.0.id'))->toBe($package->id)
+        // Las órdenes siguen siendo las de cada usuario.
+        ->and($me->json('orders'))->toBe([]);
+});
+
+test('cualquier rol de la empresa ve el plan actual', function (UserRole $role) {
+    $buyer = User::factory()->client()->create();
+    $subscription = billingHttpActivePremium($buyer);
+
+    actingAs(billingHttpColleague($buyer, $role), 'api')->getJson('/api/billing/me')
+        ->assertOk()
+        ->assertJsonPath('subscription.id', $subscription->id)
+        ->assertJsonPath('balance.unlimited', true);
+})->with([UserRole::Admin, UserRole::Accountant, UserRole::Sales, UserRole::Employee]);
+
+test('el segundo client no puede comprar otro Premium si la empresa ya tiene uno activo', function () {
+    billingHttpFakeMercadoPago();
+    $buyer = User::factory()->client()->create();
+    billingHttpActivePremium($buyer);
+    $colleague = billingHttpColleague($buyer);
+
+    actingAs($colleague, 'api')->postJson('/api/billing/checkout', ['package' => 'premium'])
+        ->assertStatus(409)
+        ->assertExactJson(['message' => 'Tu empresa ya tiene una suscripción anual activa.', 'code' => 'SUBSCRIPTION_EXISTS']);
+
+    expect(Subscription::query()->count())->toBe(1)
+        ->and(Order::query()->count())->toBe(0);
+    Http::assertNothingSent();
+
+    // Paquetes sí puede comprar.
+    actingAs($colleague, 'api')->postJson('/api/billing/checkout', ['package' => 'basico'])->assertCreated();
+});
+
+test('un checkout de Premium en curso de otro client de la empresa bloquea uno nuevo', function () {
+    billingHttpFakeMercadoPago();
+    $buyer = User::factory()->client()->create();
+    $colleague = billingHttpColleague($buyer);
+
+    actingAs($buyer, 'api')->postJson('/api/billing/checkout', ['package' => 'premium'])->assertCreated();
+    $pending = Subscription::query()->sole();
+
+    actingAs($colleague, 'api')->postJson('/api/billing/checkout', ['package' => 'premium'])
+        ->assertStatus(409)
+        ->assertExactJson([
+            'message' => 'Alguien de tu empresa ya está contratando la suscripción anual. Espera a que Mercado Pago confirme el pago.',
+            'code' => 'SUBSCRIPTION_PENDING',
+        ]);
+
+    expect(Subscription::query()->count())->toBe(1)
+        ->and($pending->fresh()->hasStatus(SubscriptionStatusCode::Pending))->toBeTrue()
+        ->and(Order::query()->count())->toBe(1);
+    Http::assertNotSent(fn (HttpRequest $request): bool => $request->method() === 'PUT');
+});
+
+test('un checkout de Premium de otro client abandonado hace más de un día ya no bloquea', function () {
+    billingHttpFakeMercadoPago();
+    $buyer = User::factory()->client()->create();
+    $colleague = billingHttpColleague($buyer);
+
+    actingAs($buyer, 'api')->postJson('/api/billing/checkout', ['package' => 'premium'])->assertCreated();
+    $abandoned = Subscription::query()->sole();
+
+    test()->travel(25)->hours();
+
+    actingAs($colleague, 'api')->postJson('/api/billing/checkout', ['package' => 'premium'])->assertCreated();
+
+    expect($abandoned->fresh()->hasStatus(SubscriptionStatusCode::Cancelled))->toBeTrue()
+        ->and(Subscription::query()->latest('id')->first()->user_id)->toBe($colleague->id);
+    Http::assertSent(fn (HttpRequest $request): bool => $request->method() === 'PUT'
+        && $request->url() === 'https://api.mercadopago.com/preapproval/pre-1');
+});
+
+test('el plan de una empresa no se ve ni bloquea en otra', function () {
+    billingHttpFakeMercadoPago();
+    $buyer = User::factory()->client()->create();
+    billingHttpActivePremium($buyer);
+    billingHttpPaidPackage($buyer);
+    $outsider = User::factory()->client()->create();
+
+    actingAs($outsider, 'api')->getJson('/api/billing/me')
+        ->assertOk()
+        ->assertJsonPath('subscription', null)
+        ->assertJsonPath('balance.packages', [])
+        ->assertJsonPath('balance.unlimited', false);
+
+    actingAs($outsider, 'api')->postJson('/api/billing/checkout', ['package' => 'premium'])->assertCreated();
+    expect(Subscription::query()->where('company_id', $outsider->company_id)->count())->toBe(1);
+});
+
+test('un checkout de Premium cancela los preapproval vencidos de toda la empresa', function () {
+    billingHttpFakeMercadoPago();
+    $buyer = User::factory()->client()->create();
+    billingHttpExpiredPremium(billingHttpColleague($buyer), 'pre-colega');
+
+    actingAs($buyer, 'api')->postJson('/api/billing/checkout', ['package' => 'premium'])->assertCreated();
+
+    Http::assertSent(fn (HttpRequest $request): bool => $request->method() === 'PUT'
+        && $request->url() === 'https://api.mercadopago.com/preapproval/pre-colega');
+});
+
+test('la autorrenovación de la empresa la cambia un client, no otro rol', function () {
+    Http::fake(['https://api.mercadopago.com/preapproval/*' => Http::response(['status' => 'paused'])]);
+    $buyer = User::factory()->client()->create();
+    $subscription = billingHttpActivePremium($buyer);
+
+    actingAs(billingHttpColleague($buyer, UserRole::Accountant), 'api')
+        ->patchJson('/api/billing/subscription/auto-renew', ['enabled' => false])
+        ->assertForbidden()
+        ->assertJsonPath('code', 'ROLE_NOT_ALLOWED');
+    expect($subscription->fresh()->auto_renew)->toBeTrue();
+
+    actingAs(billingHttpColleague($buyer), 'api')
+        ->patchJson('/api/billing/subscription/auto-renew', ['enabled' => false])
+        ->assertOk()
+        ->assertJsonPath('subscription.auto_renew', false);
+});
+
+test('si Mercado Pago rechaza el checkout, el log dice su código y su mensaje sin el token', function () {
+    Log::spy();
+    Http::fake(['https://api.mercadopago.com/checkout/preferences' => Http::response([
+        'message' => 'auto_return invalid. back_url.success must be defined',
+        'error' => 'invalid_auto_return',
+        'status' => 400,
+        'cause' => [['code' => 'invalid_auto_return', 'description' => 'back_url.success must be defined']],
+    ], 400)]);
+    $client = User::factory()->client()->create();
+
+    actingAs($client, 'api')->postJson('/api/billing/checkout', ['package' => 'basico'])
+        ->assertStatus(503)
+        ->assertJsonPath('code', 'PAYMENT_PROVIDER_ERROR');
+
+    Log::shouldHaveReceived('warning')->once()->with('billing.mercadopago_checkout_failed', Mockery::on(
+        fn (array $context): bool => $context['order_id'] === Order::query()->sole()->id
+            && $context['provider_status'] === 400
+            && $context['provider_error'] === 'invalid_auto_return'
+            && $context['provider_message'] === 'auto_return invalid. back_url.success must be defined'
+            && $context['provider_causes'] === ['back_url.success must be defined']
+            && ! str_contains(json_encode($context), 'TEST-token'),
+    ));
+});
+
+// --- regreso automático (auto_return) ---------------------------------------
+
+/** Cuerpo de POST /checkout/preferences que recibió Mercado Pago (simulado). */
+function billingHttpSentPreference(): array
+{
+    $sent = Http::recorded(fn (HttpRequest $request): bool => $request->url() === 'https://api.mercadopago.com/checkout/preferences');
+    expect($sent)->toHaveCount(1);
+
+    return $sent->first()[0]->data();
+}
+
+test('con back_url https la preferencia pide el regreso automático tras un pago aprobado', function () {
+    billingHttpFakeMercadoPago();
+    $client = User::factory()->client()->create();
+
+    actingAs($client, 'api')->postJson('/api/billing/checkout', ['package' => 'basico'])->assertCreated();
+
+    expect(billingHttpSentPreference())
+        ->toHaveKey('auto_return', 'approved')
+        ->and(billingHttpSentPreference()['back_urls']['success'])->toBe('https://app.facturapro.test/billing');
+});
+
+test('con back_url local (http) la preferencia no pide regreso automático, que Mercado Pago rechaza', function (string $backUrl) {
+    config(['services.mercadopago.back_url' => $backUrl]);
+    billingHttpFakeMercadoPago();
+    $client = User::factory()->client()->create();
+
+    actingAs($client, 'api')->postJson('/api/billing/checkout', ['package' => 'basico'])->assertCreated();
+
+    $preference = billingHttpSentPreference();
+    expect($preference)->not->toHaveKey('auto_return')
+        ->and($preference['back_urls'])->toBe(['success' => $backUrl, 'pending' => $backUrl, 'failure' => $backUrl]);
+})->with([
+    'localhost' => 'http://localhost:3000/pages/subscriptions/success',
+    '127.0.0.1' => 'http://127.0.0.1:3000/pages/subscriptions/success',
+]);

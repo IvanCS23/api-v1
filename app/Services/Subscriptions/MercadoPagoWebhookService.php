@@ -183,10 +183,11 @@ class MercadoPagoWebhookService
      * Único punto que activa una suscripción por un cobro, sea primer cobro
      * (pending o cancelled), cobro tardío (expired) o renovación (active).
      *
-     * Regla: un usuario tiene a lo más una suscripción activa. Si ya tiene
-     * OTRA activa, el cobro queda registrado en su orden (el mp_payment_id
-     * evita aplicarlo dos veces) pero no se activa; se devuelve a mano. La
-     * renovación de la misma suscripción activa no pasa por esa revisión.
+     * Regla: una empresa tiene a lo más una suscripción activa, la haya
+     * contratado el client que sea. Si ya tiene OTRA activa, el cobro queda
+     * registrado en su orden (el mp_payment_id evita aplicarlo dos veces)
+     * pero no se activa; se devuelve a mano. La renovación de la misma
+     * suscripción activa no pasa por esa revisión.
      */
     private function activateOrRefund(Subscription $subscription, Order $order, string $preapprovalId, string $previousStatus, bool $isFirstCharge): void
     {
@@ -226,7 +227,7 @@ class MercadoPagoWebhookService
     private function otherActiveSubscription(Subscription $subscription): ?Subscription
     {
         return Subscription::query()
-            ->where('user_id', $subscription->user_id)
+            ->where('company_id', $subscription->company_id)
             ->whereKeyNot($subscription->getKey())
             ->where('subscription_status_id', SubscriptionStatus::idFor(SubscriptionStatusCode::Active))
             ->lockForUpdate()
@@ -236,7 +237,7 @@ class MercadoPagoWebhookService
     private function cancelOtherPending(Subscription $subscription): void
     {
         Subscription::query()
-            ->where('user_id', $subscription->user_id)
+            ->where('company_id', $subscription->company_id)
             ->whereKeyNot($subscription->getKey())
             ->where('subscription_status_id', SubscriptionStatus::idFor(SubscriptionStatusCode::Pending))
             ->lockForUpdate()
@@ -245,7 +246,7 @@ class MercadoPagoWebhookService
     }
 
     /**
-     * Cobro de una suscripción cuando el usuario ya tiene otra activa: si
+     * Cobro de una suscripción cuando la empresa ya tiene otra activa: si
      * estaba pendiente pasa a cancelada, se pide a Mercado Pago que cancele
      * ese preapproval (mejor esfuerzo) y se avisa en el log para reembolsar a
      * mano: billing.payment_on_duplicate_subscription, con el estado previo
@@ -269,6 +270,7 @@ class MercadoPagoWebhookService
 
         Log::warning('billing.payment_on_duplicate_subscription', [
             'user_id' => $charged->user_id,
+            'company_id' => $charged->company_id,
             'subscription_id' => $charged->id,
             'active_subscription_id' => $active->id,
             'order_id' => $order->id,

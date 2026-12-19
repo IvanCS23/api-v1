@@ -5,6 +5,7 @@ namespace App\Services\Subscriptions;
 use App\Enums\ClientPackageStatus;
 use App\Enums\OrderStatus;
 use App\Enums\SubscriptionStatusCode;
+use App\Enums\UserRole;
 use App\Exceptions\BillingException;
 use App\Models\ClientPackage;
 use App\Models\Order;
@@ -26,9 +27,15 @@ class SubscriptionService
     ) {}
 
     /**
-     * La suscripción activa o pendiente de pago del usuario, si existe.
+     * La suscripción activa o pendiente de pago de la empresa del usuario, la
+     * haya contratado quien sea: el plan es de la empresa, como el saldo.
      */
     public function currentFor(User $user, bool $lock = false): ?Subscription
+    {
+        return $user->company_id === null ? null : $this->currentForCompany($user->company_id, $lock);
+    }
+
+    public function currentForCompany(int $companyId, bool $lock = false): ?Subscription
     {
         $statusIds = SubscriptionStatus::query()
             ->whereIn('code', [SubscriptionStatusCode::Active->value, SubscriptionStatusCode::Pending->value])
@@ -36,7 +43,7 @@ class SubscriptionService
 
         return Subscription::query()
             ->with('status', 'package')
-            ->where('user_id', $user->id)
+            ->where('company_id', $companyId)
             ->whereIn('subscription_status_id', $statusIds)
             ->latest('id')
             ->when($lock, fn ($query) => $query->lockForUpdate())
@@ -49,10 +56,17 @@ class SubscriptionService
      * curso. En Mercado Pago, desactivar = pausar la suscripción (se puede
      * reactivar); no se cancela, porque una cancelación es definitiva.
      *
+     * Como contratar, sólo lo cambia un client de la empresa; los demás roles
+     * únicamente ven el plan.
+     *
      * @throws BillingException
      */
     public function setAutoRenew(User $user, bool $enabled): Subscription
     {
+        if ($user->role !== UserRole::Client) {
+            throw new BillingException('role_not_allowed');
+        }
+
         $subscription = $this->currentFor($user);
 
         if ($subscription === null || ! $subscription->hasStatus(SubscriptionStatusCode::Active)) {
