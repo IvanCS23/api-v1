@@ -167,13 +167,27 @@ Después, por cada empresa:
 - `db:timezone-check` falla si la sesión no está en UTC o si alguna fecha
   reciente aparece en el futuro (síntoma de datos sin migrar).
 
-## 5. Worker de colas (supervisor)
+## 5. Worker de colas y tareas programadas
 
 La descarga automática de XML/PDF tras el timbrado
 (`DownloadInvoiceArtifactsJob`) y el envío automático por correo
 (`SendInvoiceEmailJob`, si la empresa lo activa) corren en la cola. Sin
 worker los jobs se acumulan en la tabla `jobs`; los botones "Obtener
 XML/PDF" y "Enviar por correo" siguen funcionando.
+
+Tareas programadas (`routes/console.php`), que necesitan el cron de
+`schedule:run` en cualquier servidor:
+
+| Tarea | Cuándo |
+|---|---|
+| `billing:expire` | diario a las 00:15, hora de la Ciudad de México |
+| `queue:work database --stop-when-empty --max-time=50 --tries=3 --sleep=1` | cada minuto, sin empalmarse y en segundo plano (para hosting compartido, ver abajo) |
+
+```cron
+* * * * * cd /ruta/a/api-v1 && php artisan schedule:run >> /dev/null 2>&1
+```
+
+### Con Supervisor (VPS o servidor propio)
 
 ```ini
 [program:facturapro-worker]
@@ -194,7 +208,58 @@ stdout_logfile=/var/log/facturapro-worker.log
   `FACTURAPI_TIMEOUT` de 15 s) para no cortarlo a la mitad.
 - `DB_QUEUE_RETRY_AFTER` (90 s por default) debe ser mayor que ese tiempo.
 - Después de cada despliegue: `php artisan queue:restart`.
-- No hay tareas programadas (`schedule:run` no es necesario por ahora).
+- El worker programado por minuto también corre aquí si existe el cron de
+  `schedule:run`. No choca con el de Supervisor (cada job lo toma un solo
+  worker), pero sobra: con Supervisor puede quitarse esa línea de
+  `routes/console.php`.
+
+### Hostinger (hosting compartido)
+
+Hostinger Business no tiene Supervisor ni procesos permanentes. El worker
+corre desde el scheduler: cada minuto `schedule:run` lanza un
+`queue:work` corto que procesa lo pendiente y termina.
+
+**Tarea cron en hPanel** (Avanzado → Tareas Cron → Personalizado), cada
+minuto (`* * * * *`):
+
+```bash
+/usr/bin/php /home/<usuario>/domains/<dominio>/api-v1/artisan schedule:run >> /dev/null 2>&1
+```
+
+- Ajusta la ruta de `api-v1` y la de PHP a las de la cuenta. El PHP de la
+  línea de comandos puede no ser el mismo que el del sitio: por SSH,
+  `/usr/bin/php -v` y `/usr/bin/php -m | grep bcmath` deben mostrar PHP 8.2
+  o superior con `bcmath` (sección 1). Si no, usa la ruta del PHP de la
+  versión correcta.
+- `withoutOverlapping` guarda su candado en el cache (`CACHE_STORE=database`,
+  tabla `cache_locks`). Si un worker se alarga, el minuto siguiente se
+  salta; si el proceso muere, el candado vence a los 2 minutos.
+- Para comprobar que el cron corre, cambia un momento `/dev/null` por
+  `/home/<usuario>/domains/<dominio>/api-v1/storage/logs/cron.log`
+  y regresa a `/dev/null` cuando funcione.
+
+**No hace falta `queue:restart` en cada despliegue.** Ningún worker vive
+más de un minuto y pico: `--stop-when-empty` lo termina en cuanto la cola
+queda vacía y `--max-time=50` lo detiene al acabar el job que esté en curso
+después de 50 s (un job tarda a lo más unos 30 s: dos descargas con
+`FACTURAPI_TIMEOUT` de 15 s). El worker siguiente ya arranca con el código y
+la configuración nuevos. Correr `queue:restart` (secciones 9 y 10) no hace
+daño: sólo adelanta el fin del worker en curso.
+
+**Jobs fallidos, por SSH** (datos de acceso en hPanel → Avanzado → Acceso
+SSH). Tras 3 intentos (`--tries=3`) un job pasa a `failed_jobs`:
+
+```bash
+cd /home/<usuario>/domains/<dominio>/api-v1
+php artisan queue:failed                         # lista: id, conexión, job, fecha y error
+php artisan queue:retry <id>                     # reintenta uno (o: queue:retry all)
+php artisan queue:forget <id>                    # lo descarta
+php artisan queue:monitor database:default --max=100   # jobs pendientes en la cola
+```
+
+Antes de reintentar, revisa el error en `queue:failed` y en
+`storage/logs/laravel.log`: un job que falla por configuración (llave del
+PAC, SMTP) vuelve a fallar.
 
 ## 6. `APP_KEY` y `APP_PREVIOUS_KEYS`
 
@@ -312,7 +377,7 @@ cambia a Live y no se crea ni se importa ninguna llave Live.
   `php artisan up` y reiniciar el worker. Ninguna factura de la empresa
   debe estar a medio emitir o cancelar (el comando también lo revisa).
 - Antes: respaldo de la base de datos **restaurado y comprobado** en otro
-  servidor; worker supervisado (sección 5) y la cola vacía;
+  servidor; worker activo (sección 5) y la cola vacía;
   `zend.exception_ignore_args=On`; `php artisan db:timezone-check` en OK;
   `php artisan sat:import-catalogs` ejecutado; Carta Manifiesto, suscripción
   y `auto_email_invoices` apagado (P1) confirmados.
