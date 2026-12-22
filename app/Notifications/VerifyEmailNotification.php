@@ -30,7 +30,7 @@ class VerifyEmailNotification extends Notification implements ShouldQueue
     {
         return (new MailMessage)
             ->subject('Verifica tu correo')
-            ->greeting('¡Bienvenido a FacturaPro!')
+            ->greeting('¡Bienvenido a FacNova!')
             ->line('Confirma que este correo es tuyo para activar la creación de tu organización de facturación.')
             ->action('Verificar correo', self::url($this->token))
             ->line('El enlace vence en 24 horas y sólo funciona una vez.')
