@@ -14,6 +14,7 @@ use App\Support\Billing\PacEnvironment;
 use App\Support\Billing\PacEnvironmentAccess;
 use App\Support\Billing\PacErrorCode;
 use App\Support\Billing\PacOrganizationAccess;
+use App\Support\Billing\PacSetupSimulation;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
@@ -43,6 +44,8 @@ class InvoiceBillingResource extends JsonResource
                 // un fragmento de ella. Permite explicar los acuses de TEST.
                 'mode' => PacEnvironment::display(PacEnvironment::forInvoice($this->resource)),
                 'provider' => $this->pac_provider,
+                // FACTURAPI_SIMULATE: CFDI simulado, sin validez fiscal.
+                'simulated' => PacSetupSimulation::isSimulatedId($this->pac_external_id ?: $this->pac_draft_external_id),
                 'status' => $this->pac_status,
                 'cancellation_status' => $this->cancellation_status,
                 'issue_status' => $this->pac_issue_status,

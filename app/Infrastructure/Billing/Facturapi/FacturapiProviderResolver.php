@@ -5,12 +5,15 @@ namespace App\Infrastructure\Billing\Facturapi;
 use App\Contracts\Billing\PacProviderResolver;
 use App\Exceptions\Billing\PacConfigurationException;
 use App\Exceptions\Billing\PacOrganizationMismatchException;
+use App\Exceptions\Billing\PacSimulatedOrganizationException;
+use App\Models\Company;
 use App\Models\FacturapiOrganization;
 use App\Models\Invoice;
 use App\Support\Billing\PacCredentialGuard;
 use App\Support\Billing\PacEnvironment;
 use App\Support\Billing\PacEnvironmentAccess;
 use App\Support\Billing\PacOrganizationAccess;
+use App\Support\Billing\PacSetupSimulation;
 use SensitiveParameter;
 
 /**
@@ -39,6 +42,7 @@ final class FacturapiProviderResolver implements PacProviderResolver
         $companyEnvironment = PacEnvironment::forOrganization($organization);
 
         return $this->provider(
+            (int) $invoice->company_id,
             $organization,
             PacEnvironment::forInvoice($invoice, $organization),
             match (true) {
@@ -60,7 +64,7 @@ final class FacturapiProviderResolver implements PacProviderResolver
     {
         $organization = $this->organization($companyId);
 
-        return $this->provider($organization, PacEnvironment::forOrganization($organization));
+        return $this->provider($companyId, $organization, PacEnvironment::forOrganization($organization));
     }
 
     /**
@@ -71,6 +75,11 @@ final class FacturapiProviderResolver implements PacProviderResolver
      */
     public function forKey(#[SensitiveParameter] string $testKey, string $environment = PacEnvironment::TEST): FacturapiProvider
     {
+        // Con Facturapi simulado no hay a quién preguntar de quién es la llave.
+        if (PacSetupSimulation::facturapi()) {
+            throw new PacSimulatedOrganizationException(FacturapiOrganizationClient::SIMULATE_REJECTION);
+        }
+
         return new FacturapiProvider(
             baseUrl: (string) config('services.facturapi.base_url'),
             apiKey: $testKey,
@@ -86,7 +95,19 @@ final class FacturapiProviderResolver implements PacProviderResolver
         return FacturapiOrganization::query()->where('company_id', $companyId)->first();
     }
 
-    private function provider(?FacturapiOrganization $organization, ?string $environment, ?PacConfigurationException $blockedBy = null): FacturapiProvider
+    /** Con FACTURAPI_SIMULATE la empresa puede no tener organización: se usa la que le daría el alta simulada. */
+    private function organizationId(int $companyId, ?FacturapiOrganization $organization): ?string
+    {
+        if ($organization !== null || ! PacSetupSimulation::facturapi()) {
+            return $organization?->organization_id;
+        }
+
+        $company = Company::query()->find($companyId);
+
+        return $company === null ? null : PacSetupSimulation::organizationIdFor($company);
+    }
+
+    private function provider(int $companyId, ?FacturapiOrganization $organization, ?string $environment, ?PacConfigurationException $blockedBy = null): FacturapiProvider
     {
         return new FacturapiProvider(
             baseUrl: (string) config('services.facturapi.base_url'),
@@ -95,7 +116,7 @@ final class FacturapiProviderResolver implements PacProviderResolver
             connectTimeout: (int) config('services.facturapi.connect_timeout'),
             environment: $environment,
             stampTimezone: config('billing.facturapi.stamp_timezone'),
-            organizationId: $organization?->organization_id,
+            organizationId: $this->organizationId($companyId, $organization),
             organizationRequired: true,
             blockedBy: $blockedBy,
         );

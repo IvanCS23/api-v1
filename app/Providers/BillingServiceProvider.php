@@ -6,6 +6,7 @@ use App\Contracts\Billing\PacProviderResolver;
 use App\Infrastructure\Billing\Facturapi\FacturapiOrganizationClient;
 use App\Infrastructure\Billing\Facturapi\FacturapiProviderResolver;
 use App\Support\Billing\FacturapiUserKey;
+use App\Support\Billing\PacSetupSimulation;
 use Illuminate\Support\ServiceProvider;
 
 /**
@@ -31,5 +32,14 @@ class BillingServiceProvider extends ServiceProvider
             timeout: (int) config('services.facturapi.timeout'),
             connectTimeout: (int) config('services.facturapi.connect_timeout'),
         ));
+    }
+
+    /**
+     * El alta simulada (BILLING_SIMULATE_PAC_SETUP) sólo existe en local y en
+     * las pruebas: con otro APP_ENV la app no arranca.
+     */
+    public function boot(): void
+    {
+        PacSetupSimulation::assertAllowedIn((string) $this->app->environment());
     }
 }

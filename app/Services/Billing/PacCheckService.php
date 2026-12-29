@@ -3,6 +3,7 @@
 namespace App\Services\Billing;
 
 use App\Exceptions\Billing\PacException;
+use App\Exceptions\Billing\PacSimulatedOrganizationException;
 use App\Infrastructure\Billing\Facturapi\FacturapiOrganizationClient;
 use App\Infrastructure\Billing\Facturapi\FacturapiOrganizationSnapshot;
 use App\Infrastructure\Billing\Facturapi\FacturapiProviderResolver;
@@ -14,6 +15,7 @@ use App\Support\Billing\PacCredentialGuard;
 use App\Support\Billing\PacEnvironment;
 use App\Support\Billing\PacEnvironmentAccess;
 use App\Support\Billing\PacOrganizationAccess;
+use App\Support\Billing\PacSetupSimulation;
 use App\Support\Tenant\CurrentTenant;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Client\ConnectionException;
@@ -100,7 +102,19 @@ class PacCheckService
             $organization->live_key_hint ?? '(sin llave)',
         ));
 
+        if (PacSetupSimulation::facturapi()) {
+            $checks[] = $this->result('credentials', self::WARN, 'FACTURAPI_SIMULATE está activo: Facturapi responde simulado y los CFDI no tienen validez fiscal. No se contactó al PAC.');
+
+            return [...$checks, ...$this->invoiceChecks($organization->organization_id)];
+        }
+
         $violation = PacCredentialGuard::forCompany($company->id)->violation();
+
+        if ($violation === PacSimulatedOrganizationException::REASON) {
+            $checks[] = $this->result('credentials', self::FAIL, 'La empresa usa una organización simulada (BILLING_SIMULATE_PAC_SETUP); no se contactó al PAC. Quítala con billing:unsimulate-organizations.');
+
+            return [...$checks, ...$this->invoiceChecks($organization->organization_id)];
+        }
 
         if ($violation !== null) {
             $checks[] = $this->result('credentials', self::FAIL, "La llave de la organización no permite operar ({$violation}); no se contactó al PAC.");

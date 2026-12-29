@@ -27,6 +27,14 @@ class MercadoPagoWebhookController extends Controller
     public function __invoke(Request $request): JsonResponse
     {
         if (! $this->signature->isValid($request)) {
+            Log::warning('billing.mercadopago_webhook_rejected', [
+                'reason' => match (true) {
+                    blank(config('services.mercadopago.webhook_secret')) => 'webhook_secret_missing',
+                    blank($request->header('x-signature')) => 'signature_header_missing',
+                    default => 'signature_mismatch',
+                },
+            ]);
+
             return response()->json(['message' => 'Firma inválida.'], 401);
         }
 

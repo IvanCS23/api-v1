@@ -12,7 +12,8 @@ use App\Models\Invoice;
  *
  * Estados (null si la factura nunca llegó al PAC):
  * - current: misma organización; se puede operar.
- * - other: otra organización; la llave de la empresa no tiene acceso.
+ * - other: otra organización; la llave de la empresa no tiene acceso. También
+ *   un comprobante simulado con Facturapi real, o al revés.
  * - archived: cerrada con billing:archive-inaccessible-invoices.
  * - unknown: falta la organización de la factura (antes del backfill) o
  *   de la empresa. No bloquea: el provider verifica la respuesta.
@@ -37,6 +38,10 @@ final class PacOrganizationAccess
 
         if (blank($invoice->pac_external_id) && blank($invoice->pac_draft_external_id) && blank($invoice->pac_organization_id)) {
             return null;
+        }
+
+        if (PacSetupSimulation::mismatch($invoice->pac_external_id ?: $invoice->pac_draft_external_id) !== null) {
+            return self::OTHER;
         }
 
         if (blank($invoice->pac_organization_id) || blank($companyOrganizationId)) {

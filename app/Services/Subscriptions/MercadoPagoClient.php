@@ -12,6 +12,7 @@ use Illuminate\Support\Facades\Http;
  * - Checkout Pro (pago único):   POST /checkout/preferences
  * - Suscripciones (recurrente):  POST /preapproval, PUT /preapproval/{id}
  * - Consultas para webhooks:     GET /v1/payments/{id},
+ *                                GET /v1/payments/search, GET /authorized_payments/search (confirmar al regresar),
  *                                GET /authorized_payments/{id},
  *                                GET /preapproval/{id}
  *
@@ -83,9 +84,45 @@ class MercadoPagoClient
         return $this->request()->get('/authorized_payments/'.rawurlencode($authorizedPaymentId))->throw()->json();
     }
 
+    /**
+     * Pagos de una orden de Checkout Pro, del más reciente al más viejo.
+     * Los resultados traen el mismo detalle que GET /v1/payments/{id}.
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function searchPayments(string $externalReference): array
+    {
+        return $this->results($this->request()->get('/v1/payments/search', [
+            'external_reference' => $externalReference,
+            'sort' => 'date_created',
+            'criteria' => 'desc',
+        ])->throw()->json('results'));
+    }
+
+    /**
+     * Cobros de un preapproval. Cada uno trae lo mismo que
+     * GET /authorized_payments/{id}.
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function searchAuthorizedPayments(string $preapprovalId): array
+    {
+        return $this->results($this->request()->get('/authorized_payments/search', [
+            'preapproval_id' => $preapprovalId,
+        ])->throw()->json('results'));
+    }
+
     public function isConfigured(): bool
     {
         return filled(config('services.mercadopago.access_token'));
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    private function results(mixed $results): array
+    {
+        return is_array($results) ? array_values(array_filter($results, 'is_array')) : [];
     }
 
     private function request(): PendingRequest

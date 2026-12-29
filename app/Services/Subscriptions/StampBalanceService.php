@@ -6,6 +6,7 @@ use App\Models\Package;
 use App\Models\User;
 use App\Services\Bills\BillService;
 use App\Services\Bills\Data\ContractedPlan;
+use App\Support\Billing\PacEnvironment;
 
 /**
  * Resumen del saldo de timbres para GET /api/billing/me.
@@ -18,7 +19,8 @@ use App\Services\Bills\Data\ContractedPlan;
  *
  * - Con la suscripción anual vigente, los timbres son ilimitados.
  * - Sin ella, se listan los paquetes vigentes con facturas disponibles,
- *   primero el que vence antes.
+ *   primero el que vence antes. La prueba suma al saldo de Test, pero no es
+ *   un plan comprado y no se lista.
  */
 class StampBalanceService
 {
@@ -29,11 +31,12 @@ class StampBalanceService
      */
     public function summary(User $user): array
     {
-        $balance = $this->bills->balanceFor($this->bills->ownerFor($user));
+        $owner = $this->bills->ownerFor($user);
+        $balance = $this->bills->balanceFor($owner, PacEnvironment::forCompany($owner->id));
 
         $subscription = collect($balance->plans)->first(fn (ContractedPlan $p): bool => $p->kind === ContractedPlan::SUBSCRIPTION);
         $packages = collect($balance->plans)
-            ->filter(fn (ContractedPlan $p): bool => $p->kind === ContractedPlan::PACKAGE && $p->remaining() > 0)
+            ->filter(fn (ContractedPlan $p): bool => $p->kind === ContractedPlan::PACKAGE && ! $p->trial && $p->remaining() > 0)
             ->values();
         $names = Package::query()->whereIn('id', $packages->pluck('packageId'))->pluck('name', 'id');
 

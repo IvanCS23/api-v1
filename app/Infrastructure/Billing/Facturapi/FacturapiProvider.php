@@ -27,6 +27,7 @@ use App\Models\InvoiceItemTax;
 use App\Support\Billing\InvoiceFolio;
 use App\Support\Billing\PacCredentialGuard;
 use App\Support\Billing\PacEnvironment;
+use App\Support\Billing\PacSetupSimulation;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\Response;
@@ -695,6 +696,11 @@ class FacturapiProvider implements PacProvider
         // `stamp.date`; se rechaza antes de la red, nunca después de timbrar.
         if (! FacturapiDates::isValidTimezone($this->stampTimezone)) {
             throw new PacConfigurationException('stamp_timezone_invalid');
+        }
+
+        // FACTURAPI_SIMULATE: misma petición, sin llave y sin red.
+        if (PacSetupSimulation::facturapi()) {
+            return FacturapiSimulator::request($this->baseUrl, $this->organizationId ?? PacSetupSimulation::ORGANIZATION_PREFIX.'local');
         }
 
         $request = Http::baseUrl($this->baseUrl)

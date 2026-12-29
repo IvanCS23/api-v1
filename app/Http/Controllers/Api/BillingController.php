@@ -10,6 +10,7 @@ use App\Models\Package;
 use App\Models\Subscription;
 use App\Services\Payments\PaymentService;
 use App\Services\Subscriptions\BillingCalendar;
+use App\Services\Subscriptions\OrderConfirmationService;
 use App\Services\Subscriptions\PackagePurchaseService;
 use App\Services\Subscriptions\StampBalanceService;
 use App\Services\Subscriptions\SubscriptionService;
@@ -26,6 +27,9 @@ use Illuminate\Validation\ValidationException;
  * POST  /api/billing/checkout              {package: "basico"|"empresario"|"premium",
  *                                           payment_method?: PaymentTypeKey (solo paquetes)}
  * GET   /api/billing/me                    saldo y plan de la empresa; órdenes del usuario
+ * POST  /api/billing/orders/{order}/confirm  al regresar de Mercado Pago: consulta el pago
+ *                                           y lo aplica como el webhook; devuelve la orden
+ * POST  /api/billing/orders/confirm-pending  igual, con las pendientes recientes del usuario
  * PATCH /api/billing/subscription/auto-renew  {enabled: bool}
  */
 class BillingController extends Controller
@@ -36,6 +40,7 @@ class BillingController extends Controller
         private readonly StampBalanceService $balance,
         private readonly BillingCalendar $calendar,
         private readonly PaymentService $payments,
+        private readonly OrderConfirmationService $confirmations,
     ) {}
 
     public function packages(): JsonResponse
@@ -109,22 +114,75 @@ class BillingController extends Controller
             'balance' => $this->balance->summary($user),
             'subscription' => $subscription ? $this->subscriptionPayload($subscription) : null,
             'orders' => Order::query()
-                ->with('package')
+                ->with('package', 'payment.status')
                 ->where('user_id', $user->id)
                 ->latest('id')
                 ->limit(20)
                 ->get()
-                ->map(fn (Order $order): array => [
-                    'id' => $order->id,
-                    'package' => $order->package?->name,
-                    'kind' => $order->kind->value,
-                    'status' => $order->status->value,
-                    'amount' => (string) $order->amount,
-                    'currency' => $order->currency,
-                    'paid_at' => $order->paid_at?->toIso8601String(),
-                    'created_at' => $order->created_at?->toIso8601String(),
-                ]),
+                ->map(fn (Order $order): array => $this->orderPayload($order)),
         ]);
+    }
+
+    /**
+     * Regreso de Mercado Pago. Sólo el usuario que abrió la orden la puede
+     * confirmar (otra orden responde 404, sin decir si existe). Una orden
+     * ya pagada o fallida se devuelve sin consultar a Mercado Pago.
+     */
+    public function confirm(Request $request, int $order): JsonResponse
+    {
+        $user = $request->user('api');
+        $model = Order::query()->with('package')->whereKey($order)->where('user_id', $user->id)->first();
+
+        if ($model === null) {
+            return $this->error(new BillingException('order_not_found'));
+        }
+
+        try {
+            $model = $this->confirmations->confirm($model);
+        } catch (BillingException $e) {
+            return $this->error($e);
+        }
+
+        return response()->json(['order' => $this->orderPayload($model)]);
+    }
+
+    /**
+     * Regreso de Mercado Pago sin external_reference: revisa las órdenes
+     * pendientes del usuario de los últimos 7 días (máximo 10) y devuelve
+     * las que se activaron.
+     */
+    public function confirmPending(Request $request): JsonResponse
+    {
+        try {
+            $result = $this->confirmations->confirmPendingFor($request->user('api'));
+        } catch (BillingException $e) {
+            return $this->error($e);
+        }
+
+        return response()->json([
+            'activated' => array_map(fn (Order $order): array => $this->orderPayload($order), $result['activated']),
+            'checked' => $result['checked'],
+        ]);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function orderPayload(Order $order): array
+    {
+        return [
+            'id' => $order->id,
+            'package' => $order->package?->name,
+            'kind' => $order->kind->value,
+            'status' => $order->status->value,
+            // Último estado del pago en Mercado Pago (null si aún no hay pago):
+            // `pending` con la orden pendiente es OXXO o SPEI por acreditarse.
+            'payment_status' => $order->payment?->statusKey()?->value,
+            'amount' => (string) $order->amount,
+            'currency' => $order->currency,
+            'paid_at' => $order->paid_at?->toIso8601String(),
+            'created_at' => $order->created_at?->toIso8601String(),
+        ];
     }
 
     public function autoRenew(Request $request): JsonResponse

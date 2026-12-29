@@ -20,6 +20,7 @@ use App\Services\Billing\RevertInvoiceIssueService;
 use App\Services\Billing\SendInvoiceEmailService;
 use App\Support\Billing\InvoiceEmailRecipients;
 use App\Support\Billing\InvoicePacActionExceptionResponder;
+use App\Support\Billing\PacSetupSimulation;
 use Illuminate\Http\JsonResponse;
 use Throwable;
 
@@ -42,6 +43,7 @@ class InvoiceBusinessActionController extends Controller
         $this->authorize('issueBusiness', $model);
 
         try {
+            PacSetupSimulation::assertCompanyNotSimulated((int) $model->company_id, $model->pac_external_id ?: $model->pac_draft_external_id);
             $updated = $this->issuance->issue($model);
         } catch (Throwable $error) {
             return $this->expectedErrorOrRethrow($error, $model, 'issueBusiness');
@@ -57,6 +59,7 @@ class InvoiceBusinessActionController extends Controller
         $motive = $request->validated('motive');
 
         try {
+            PacSetupSimulation::assertCompanyNotSimulated((int) $model->company_id, $model->pac_external_id ?: $model->pac_draft_external_id);
             $updated = $this->cancellation->cancel(
                 $model,
                 $motive !== null ? CfdiCancellationMotive::from((string) $motive) : null,
@@ -80,6 +83,7 @@ class InvoiceBusinessActionController extends Controller
         $this->authorize('issueBusiness', $model);
 
         try {
+            PacSetupSimulation::assertCompanyNotSimulated((int) $model->company_id, $model->pac_external_id ?: $model->pac_draft_external_id);
             $updated = $this->revert->revert($model);
         } catch (Throwable $error) {
             return $this->expectedErrorOrRethrow($error, $model, 'revertIssue');
@@ -100,6 +104,8 @@ class InvoiceBusinessActionController extends Controller
         $recipients = $request->recipients();
 
         try {
+            PacSetupSimulation::assertCompanyNotSimulated((int) $model->company_id, $model->pac_external_id ?: $model->pac_draft_external_id);
+
             if ($recipients !== null
                 && $request->user()->cannot('editEmailRecipients', $model)
                 && ! InvoiceEmailRecipients::sameSet($recipients, $this->email->defaultRecipients($model))) {

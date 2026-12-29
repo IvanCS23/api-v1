@@ -50,6 +50,8 @@ final class UploadCompanyCsdService
             throw new CompanyFiscalException('COMPANY_PAC_ORGANIZATION_MISSING', 'La empresa no tiene organización de Facturapi. La crea o la vincula el operador del sistema.', 409);
         }
 
+        FacturapiOrganizationErrors::rejectSimulated($organization);
+
         try {
             $certificate = $this->reader->read($cer);
         } catch (InvalidArgumentException $e) {

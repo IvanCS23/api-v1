@@ -212,6 +212,48 @@ class AppServiceProvider extends ServiceProvider
             return Limit::perMinute(10)->by('company-fiscal|'.($request->user()?->getAuthIdentifier() ?? $request->ip()));
         });
 
+        // Antes eran throttle:N,M sin nombre. Laravel les da a todos la misma
+        // clave (el usuario o, sin sesión, la IP), así que compartían contador
+        // con el general del grupo (throttle:120,1) y entre sí: el checkout
+        // respondía 429 al primer clic si la pantalla ya había hecho 9
+        // lecturas. Cada uno lleva ahora su propio contador, con la misma cuota.
+
+        // Sin sesión, por IP: contraseña, canje del código del login social y
+        // avisos de Mercado Pago.
+        RateLimiter::for('login', function (Request $request): Limit {
+            return Limit::perMinute(10)->by('login|ip|'.$request->ip());
+        });
+
+        RateLimiter::for('social-exchange', function (Request $request): Limit {
+            return Limit::perMinute(10)->by('social-exchange|ip|'.$request->ip());
+        });
+
+        RateLimiter::for('mercadopago-webhook', function (Request $request): Limit {
+            return Limit::perMinute(120)->by('mercadopago-webhook|ip|'.$request->ip());
+        });
+
+        // Con sesión, por usuario: cada checkout crea una orden y una
+        // preferencia (o un preapproval) en Mercado Pago; activar la prueba
+        // crea su paquete.
+        RateLimiter::for('billing-checkout', function (Request $request): Limit {
+            return Limit::perMinute(10)->by('billing-checkout|user|'.($request->user()?->getAuthIdentifier() ?? $request->ip()));
+        });
+
+        RateLimiter::for('billing-trial', function (Request $request): Limit {
+            return Limit::perMinute(10)->by('billing-trial|user|'.($request->user()?->getAuthIdentifier() ?? $request->ip()));
+        });
+
+        // Confirmar al regresar de Mercado Pago: la página de éxito consulta
+        // cada 3 s durante 60 s (21 veces); cada una puede llamar a Mercado Pago.
+        RateLimiter::for('billing-confirm', function (Request $request): Limit {
+            return Limit::perMinute(30)->by('billing-confirm|user|'.($request->user()?->getAuthIdentifier() ?? $request->ip()));
+        });
+
+        // Revisar las pendientes consulta hasta 10 órdenes en Mercado Pago.
+        RateLimiter::for('billing-confirm-pending', function (Request $request): Limit {
+            return Limit::perMinute(10)->by('billing-confirm-pending|user|'.($request->user()?->getAuthIdentifier() ?? $request->ip()));
+        });
+
         // Fase 6.27b: frena intentos de adivinar la contraseña del CSD, por
         // empresa (aunque cambie el usuario) y por usuario.
         RateLimiter::for('company-csd', function (Request $request): array {

@@ -42,6 +42,8 @@ final class UploadCompanyLogoService
             throw new CompanyFiscalException('COMPANY_PAC_ORGANIZATION_MISSING', 'La empresa no tiene organización de Facturapi. La crea o la vincula el operador del sistema.', 409);
         }
 
+        FacturapiOrganizationErrors::rejectSimulated($organization);
+
         $contents = (string) $file->get();
         $sha256 = hash('sha256', $contents);
         $extension = $file->getMimeType() === 'image/png' ? 'png' : 'jpg';

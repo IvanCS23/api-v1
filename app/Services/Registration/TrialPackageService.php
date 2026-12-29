@@ -20,6 +20,7 @@ use App\Services\Registration\Exceptions\TrialNotAvailableInLive;
 use App\Services\Registration\Exceptions\TrialRequirementsMissing;
 use App\Services\Subscriptions\BillingCalendar;
 use App\Support\Billing\PacEnvironment;
+use App\Support\Billing\PacSetupSimulation;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 
@@ -216,18 +217,20 @@ final class TrialPackageService
      * Lo mismo que se exige para emitir en Test: el alta automática terminada
      * (si la empresa la tiene) y una organización vinculada con su llave.
      * Mientras el alta no termina sólo se pide eso: ella vincula la organización.
+     * Con FACTURAPI_SIMULATE se emite sin organización ni llave: no se piden.
      *
      * @return list<string>
      */
     private function missingRequirements(Company $company, User $user, ?FacturapiOrganization $organization): array
     {
-        $setupPending = ! in_array($company->pac_setup_status, [null, CompanyPacSetupStatus::Ready], true);
+        $simulated = PacSetupSimulation::facturapi();
+        $setupPending = ! $simulated && ! in_array($company->pac_setup_status, [null, CompanyPacSetupStatus::Ready], true);
 
         return array_keys(array_filter([
             self::REQUIREMENT_EMAIL => $user->email_verified_at === null,
             self::REQUIREMENT_FISCAL_DATA => ! $company->hasFiscalIdentity(),
             self::REQUIREMENT_PAC_SETUP => $setupPending,
-            self::REQUIREMENT_PAC_ORGANIZATION => ! $setupPending && ! $this->hasTestKey($organization),
+            self::REQUIREMENT_PAC_ORGANIZATION => ! $simulated && ! $setupPending && ! $this->hasTestKey($organization),
         ]));
     }
 }

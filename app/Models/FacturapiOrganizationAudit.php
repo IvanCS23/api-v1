@@ -23,6 +23,9 @@ class FacturapiOrganizationAudit extends Model
     /** Registro de clientes: alta automática de la organización (job). */
     public const SOURCE_SELF_REGISTRATION = 'self_registration';
 
+    /** Alta simulada en desarrollo local (BILLING_SIMULATE_PAC_SETUP). */
+    public const SOURCE_SIMULATION = 'simulation';
+
     public $timestamps = false;
 
     protected $guarded = ['*'];

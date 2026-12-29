@@ -72,6 +72,8 @@ final class UpdateCompanyFiscalDataService
                 : 'Tu organización de facturación todavía no está lista. Intenta de nuevo cuando termine el alta.', 409);
         }
 
+        FacturapiOrganizationErrors::rejectSimulated($organization);
+
         if (filled($organization->legal_tax_id) && $data['rfc'] !== SatFiscalValidator::normalizeRfc($organization->legal_tax_id)) {
             throw new CompanyFiscalException('COMPANY_RFC_CSD_MISMATCH', 'El RFC no coincide con el del CSD de la organización.', 422, [[
                 'code' => 'COMPANY_RFC_CSD_MISMATCH',

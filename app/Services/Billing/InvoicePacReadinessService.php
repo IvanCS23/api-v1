@@ -13,6 +13,7 @@ use App\Services\Sat\SatFiscalValidator;
 use App\Services\Taxes\TaxRuleValidator;
 use App\Services\Taxes\TaxSpec;
 use App\Support\Billing\InvoiceFolio;
+use App\Support\Billing\PacSetupSimulation;
 use App\Support\Billing\SalePaymentRules;
 use Illuminate\Support\Collection;
 
@@ -108,8 +109,9 @@ class InvoicePacReadinessService
 
         // Registro de clientes: mientras el alta automática no termine
         // (incluido PUT /legal), la organización puede conservar el nombre
-        // único de creación; no se emite hasta que quede ready.
-        if ($company->pac_setup_status !== null && $company->pac_setup_status !== CompanyPacSetupStatus::Ready) {
+        // único de creación; no se emite hasta que quede ready. Con
+        // FACTURAPI_SIMULATE no hay organización que esperar.
+        if (! PacSetupSimulation::facturapi() && $company->pac_setup_status !== null && $company->pac_setup_status !== CompanyPacSetupStatus::Ready) {
             $errors[] = $this->error('COMPANY_PAC_SETUP_NOT_READY', 'company', 'Tu organización de facturación todavía no está lista. Espera a que termine el alta (o reinténtala) antes de emitir.');
         }
 

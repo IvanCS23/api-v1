@@ -4,11 +4,13 @@ namespace App\Infrastructure\Billing\Facturapi;
 
 use App\Exceptions\Billing\PacAuthenticationException;
 use App\Exceptions\Billing\PacRateLimitException;
+use App\Exceptions\Billing\PacSimulatedOrganizationException;
 use App\Exceptions\Billing\PacUnavailableException;
 use App\Exceptions\Billing\PacUnexpectedResponseException;
 use App\Exceptions\Billing\PacValidationException;
 use App\Support\Billing\FacturapiUserKey;
 use App\Support\Billing\PacSecretRedactor;
+use App\Support\Billing\PacSetupSimulation;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\Response;
@@ -31,6 +33,8 @@ use SensitiveParameter;
  */
 final class FacturapiOrganizationClient
 {
+    public const SIMULATE_REJECTION = 'Facturapi está en modo simulado: no se crean, vinculan ni modifican organizaciones reales. Apaga FACTURAPI_SIMULATE para hacerlo.';
+
     public function __construct(
         private readonly string $baseUrl,
         private readonly FacturapiUserKey $userKey,
@@ -41,7 +45,8 @@ final class FacturapiOrganizationClient
     /** GET /organizations/{id}. Lectura segura de repetir. */
     public function organization(string $organizationId): FacturapiOrganizationSnapshot
     {
-        $response = $this->client()->get('/organizations/'.$this->id($organizationId));
+        $id = $this->id($organizationId);
+        $response = $this->client($id)->get('/organizations/'.$id);
 
         return FacturapiOrganizationSnapshot::fromResponse($this->json($response));
     }
@@ -54,7 +59,7 @@ final class FacturapiOrganizationClient
      */
     public function organizationsNamed(string $name): array
     {
-        $data = $this->json($this->client()->get('/organizations', ['q' => $name, 'limit' => 50]));
+        $data = $this->json($this->client(null)->get('/organizations', ['q' => $name, 'limit' => 50]));
         $items = is_array($data['data'] ?? null) ? $data['data'] : [];
 
         return array_values(array_map(
@@ -66,7 +71,7 @@ final class FacturapiOrganizationClient
     /** POST /organizations. No es idempotente: nunca se reintenta. */
     public function createOrganization(string $name): FacturapiOrganizationSnapshot
     {
-        $response = $this->client(retry: false)->post('/organizations', ['name' => $name]);
+        $response = $this->client(null, retry: false)->post('/organizations', ['name' => $name]);
 
         return FacturapiOrganizationSnapshot::fromResponse($this->json($response));
     }
@@ -79,7 +84,8 @@ final class FacturapiOrganizationClient
      */
     public function updateLegal(string $organizationId, array $legal): FacturapiOrganizationSnapshot
     {
-        $response = $this->client()->put('/organizations/'.$this->id($organizationId).'/legal', $legal);
+        $id = $this->id($organizationId);
+        $response = $this->client($id)->put('/organizations/'.$id.'/legal', $legal);
 
         return FacturapiOrganizationSnapshot::fromResponse($this->json($response));
     }
@@ -95,10 +101,11 @@ final class FacturapiOrganizationClient
         #[SensitiveParameter] string $key,
         #[SensitiveParameter] string $password,
     ): FacturapiOrganizationSnapshot {
-        $response = $this->client(retry: false, json: false)
+        $id = $this->id($organizationId);
+        $response = $this->client($id, retry: false, json: false)
             ->attach('cer', $cer, 'csd.cer')
             ->attach('key', $key, 'csd.key')
-            ->put('/organizations/'.$this->id($organizationId).'/certificate', ['password' => $password]);
+            ->put('/organizations/'.$id.'/certificate', ['password' => $password]);
 
         return FacturapiOrganizationSnapshot::fromResponse($this->json($response, [$password]));
     }
@@ -110,9 +117,10 @@ final class FacturapiOrganizationClient
      */
     public function uploadLogo(string $organizationId, string $contents, string $filename): FacturapiOrganizationSnapshot
     {
-        $response = $this->client(retry: false, json: false)
+        $id = $this->id($organizationId);
+        $response = $this->client($id, retry: false, json: false)
             ->attach('file', $contents, $filename)
-            ->put('/organizations/'.$this->id($organizationId).'/logo');
+            ->put('/organizations/'.$id.'/logo');
 
         return FacturapiOrganizationSnapshot::fromResponse($this->json($response));
     }
@@ -123,7 +131,8 @@ final class FacturapiOrganizationClient
      */
     public function testApiKey(string $organizationId): string
     {
-        $response = $this->client()->get('/organizations/'.$this->id($organizationId).'/apikeys/test');
+        $id = $this->id($organizationId);
+        $response = $this->client($id)->get('/organizations/'.$id.'/apikeys/test');
         $this->assertSuccessful($response);
 
         try {
@@ -139,8 +148,12 @@ final class FacturapiOrganizationClient
         return $key;
     }
 
-    private function client(bool $retry = true, bool $json = true): PendingRequest
+    private function client(?string $organizationId, bool $retry = true, bool $json = true): PendingRequest
     {
+        if (PacSetupSimulation::facturapi()) {
+            return FacturapiSimulator::request($this->baseUrl, $organizationId ?? throw new PacSimulatedOrganizationException(self::SIMULATE_REJECTION));
+        }
+
         $request = Http::baseUrl($this->baseUrl)
             ->withToken($this->userKey->value())
             ->acceptJson()
@@ -158,9 +171,21 @@ final class FacturapiOrganizationClient
             : $request;
     }
 
-    /** Un id de organización sólo tiene letras, dígitos, `_` o `-` (nada de rutas ni query). */
+    /**
+     * Un id de organización sólo tiene letras, dígitos, `_` o `-` (nada de
+     * rutas ni query). Se resuelve antes de construir la petición: una
+     * organización simulada (sim_…) se rechaza aunque falte la User Key. Con
+     * FACTURAPI_SIMULATE es al revés: sólo se opera la simulada, para no
+     * escribir datos inventados en la copia local de una real.
+     */
     private function id(string $organizationId): string
     {
+        $simulated = PacSetupSimulation::isSimulatedId($organizationId);
+
+        if ($simulated !== PacSetupSimulation::facturapi()) {
+            throw $simulated ? new PacSimulatedOrganizationException : new PacSimulatedOrganizationException(self::SIMULATE_REJECTION);
+        }
+
         if (preg_match('/^[A-Za-z0-9_-]{1,64}$/', $organizationId) !== 1) {
             throw new InvalidArgumentException('El id de la organización de Facturapi no es válido.');
         }

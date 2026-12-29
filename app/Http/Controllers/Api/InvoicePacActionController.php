@@ -19,6 +19,7 @@ use App\Support\Billing\LegacyPacOperations;
 use App\Support\Billing\PacCredentialGuard;
 use App\Support\Billing\PacEnvironmentAccess;
 use App\Support\Billing\PacOrganizationAccess;
+use App\Support\Billing\PacSetupSimulation;
 use Closure;
 use Illuminate\Http\JsonResponse;
 use Throwable;
@@ -102,6 +103,8 @@ class InvoicePacActionController extends Controller
         $this->authorize($ability, $model);
 
         try {
+            // Alta simulada: ninguna operación llega a Facturapi.
+            PacSetupSimulation::assertCompanyNotSimulated((int) $model->company_id, $model->pac_external_id ?: $model->pac_draft_external_id);
             // Fase 6.27: antes de que el servicio reserve nada.
             PacOrganizationAccess::assertAccessible($model);
             // Fase 6.31: ni una factura de otro ambiente del PAC. Una

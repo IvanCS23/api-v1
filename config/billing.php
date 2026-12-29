@@ -189,4 +189,21 @@ return [
 
     'self_registration_daily_org_limit' => (int) env('BILLING_SELF_REGISTRATION_DAILY_ORG_LIMIT', 20),
 
+    /*
+    |--------------------------------------------------------------------------
+    | Alta en Facturapi simulada (sólo desarrollo local)
+    |--------------------------------------------------------------------------
+    |
+    | Sin User Key no se puede dar de alta la organización de una empresa.
+    | Con true, el alta automática crea una organización "sim_<uuid>" con
+    | una llave Test de relleno y deja la empresa en ready, sin llamar a
+    | Facturapi. Toda operación que llamaría a Facturapi con ella se rechaza
+    | (409 PAC_SIMULATED_ORGANIZATION). Sólo con APP_ENV local o testing:
+    | con cualquier otro la app no arranca (BillingServiceProvider).
+    | billing:unsimulate-organizations las quita.
+    |
+    */
+
+    'simulate_pac_setup' => (bool) env('BILLING_SIMULATE_PAC_SETUP', false),
+
 ];

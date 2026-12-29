@@ -62,6 +62,9 @@ return [
         'user_key' => env('FACTURAPI_USER_KEY'),
         'timeout' => (int) env('FACTURAPI_TIMEOUT', 15),
         'connect_timeout' => (int) env('FACTURAPI_CONNECT_TIMEOUT', 5),
+        // Sólo APP_ENV=local o testing (con otro la app no arranca): Facturapi
+        // responde simulado, sin red y sin llaves (FacturapiSimulator).
+        'simulate' => (bool) env('FACTURAPI_SIMULATE', false),
     ],
 
     'google' => [
@@ -83,6 +86,10 @@ return [
         'base_url' => env('MERCADOPAGO_BASE_URL', 'https://api.mercadopago.com'),
         'notification_url' => env('MERCADOPAGO_NOTIFICATION_URL'),
         'back_url' => env('MERCADOPAGO_BACK_URL'),
+        // Sólo APP_ENV=local o testing: comprador de prueba del sandbox. En
+        // cualquier otro ambiente la app no arranca si está definida
+        // (MercadoPagoTestPayer, PaymentServiceProvider).
+        'test_payer_email' => env('MERCADOPAGO_TEST_PAYER_EMAIL'),
         'sandbox' => (bool) env('MERCADOPAGO_SANDBOX', true),
         'timeout' => (int) env('MERCADOPAGO_TIMEOUT', 15),
     ],

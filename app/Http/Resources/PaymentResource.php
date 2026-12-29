@@ -3,6 +3,7 @@
 namespace App\Http\Resources;
 
 use App\Services\Payments\PaymentReceiptDeadline;
+use App\Support\Billing\PacSetupSimulation;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -36,6 +37,8 @@ class PaymentResource extends JsonResource
             'notes' => $this->notes,
             'cfdi_uuid' => $this->cfdi_uuid,
             'pac_environment' => $this->pac_environment,
+            // FACTURAPI_SIMULATE: complemento simulado, sin validez fiscal.
+            'simulated' => PacSetupSimulation::isSimulatedId($this->pac_external_id),
             'pac_issue_status' => $this->pac_issue_status,
             'stamped_at' => $this->stamped_at?->toIso8601String(),
             'cancellation_status' => $this->cancellation_status,

@@ -3,6 +3,7 @@
 namespace App\Support\Billing;
 
 use App\Exceptions\Billing\PacConfigurationException;
+use App\Exceptions\Billing\PacSimulatedOrganizationException;
 use App\Models\FacturapiOrganization;
 use App\Models\Invoice;
 use SensitiveParameter;
@@ -92,8 +93,20 @@ final class PacCredentialGuard
             return $environmentViolation;
         }
 
+        // FACTURAPI_SIMULATE (sólo local y testing): no hay llave ni
+        // organización que revisar, y sólo se simula el ambiente Test.
+        if (PacSetupSimulation::facturapi()) {
+            return $this->environment === PacEnvironment::TEST ? null : PacSimulatedOrganizationException::REASON;
+        }
+
         if ($this->organizationRequired && blank($this->organizationId)) {
             return 'pac_organization_missing';
+        }
+
+        // Alta simulada (BILLING_SIMULATE_PAC_SETUP): su llave de relleno
+        // tiene el prefijo de Test, pero nunca se envía.
+        if (PacSetupSimulation::isSimulatedId($this->organizationId)) {
+            return PacSimulatedOrganizationException::REASON;
         }
 
         if (blank($this->apiKey)) {
@@ -110,6 +123,10 @@ final class PacCredentialGuard
     public function assertConfigured(): void
     {
         $violation = $this->violation();
+
+        if ($violation === PacSimulatedOrganizationException::REASON) {
+            throw new PacSimulatedOrganizationException;
+        }
 
         if ($violation !== null) {
             throw new PacConfigurationException($violation);

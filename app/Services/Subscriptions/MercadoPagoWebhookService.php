@@ -13,6 +13,7 @@ use App\Models\SubscriptionStatus;
 use App\Services\Payments\Exceptions\InvalidMercadoPagoPayment;
 use App\Services\Payments\Exceptions\UnsupportedPaymentMethod;
 use App\Services\Payments\PaymentService;
+use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Throwable;
@@ -27,9 +28,15 @@ use Throwable;
  * - payment                          → compra de paquete (Checkout Pro).
  * - subscription_authorized_payment  → cobro de la suscripción (primero y renovaciones).
  * - subscription_preapproval         → cambios de la suscripción en Mercado Pago.
+ *
+ * confirmOrder() aplica lo mismo al regresar de Mercado Pago
+ * (POST /api/billing/orders/{order}/confirm): busca los pagos de la orden en
+ * la API en lugar de esperar la notificación, que en local no llega.
  */
 class MercadoPagoWebhookService
 {
+    private const CLOCK_SKEW_MINUTES = 5;
+
     public function __construct(
         private readonly MercadoPagoClient $mercadoPago,
         private readonly BillingCalendar $calendar,
@@ -47,21 +54,107 @@ class MercadoPagoWebhookService
         };
     }
 
+    /**
+     * Vuelve a procesar un pago ya hecho (billing:confirm-payment), con las
+     * mismas validaciones del webhook. Devuelve qué pasó: `paid`,
+     * `already_paid` o el motivo por el que no se aplicó.
+     */
+    public function reprocessPayment(string $paymentId): string
+    {
+        return $this->applyPayment($this->mercadoPago->getPayment($paymentId));
+    }
+
+    /**
+     * Confirma una orden pendiente consultando a Mercado Pago. Nunca usa lo
+     * que trae la URL de regreso; los errores de la API se propagan.
+     */
+    public function confirmOrder(Order $order): void
+    {
+        if ($order->status !== OrderStatus::Pending) {
+            return;
+        }
+
+        match (true) {
+            $order->kind === OrderKind::Package => $this->confirmPackage($order),
+            $order->kind === OrderKind::Subscription && filled($order->mp_preapproval_id) => $this->confirmSubscription((string) $order->mp_preapproval_id),
+            default => null,
+        };
+    }
+
+    /**
+     * Si hay un pago aprobado se aplica ése; si no, el más reciente (un
+     * rechazo deja la orden fallida, uno pendiente no cambia nada).
+     */
+    private function confirmPackage(Order $order): void
+    {
+        $reference = "order:{$order->id}";
+        $payments = array_values(array_filter(
+            $this->mercadoPago->searchPayments($reference),
+            fn (array $payment): bool => ($payment['external_reference'] ?? null) === $reference && $this->belongsToOrder($payment, $order),
+        ));
+
+        $approved = array_values(array_filter($payments, fn (array $payment): bool => ($payment['status'] ?? null) === 'approved'));
+        $chosen = $approved[0] ?? $payments[0] ?? null;
+
+        if ($chosen !== null) {
+            $this->applyPayment($chosen);
+        }
+    }
+
+    private function confirmSubscription(string $preapprovalId): void
+    {
+        foreach ($this->mercadoPago->searchAuthorizedPayments($preapprovalId) as $charge) {
+            if (($charge['preapproval_id'] ?? null) === $preapprovalId) {
+                $this->applyAuthorizedPayment($charge);
+            }
+        }
+    }
+
     private function handlePayment(string $paymentId): void
     {
-        $payment = $this->mercadoPago->getPayment($paymentId);
+        $this->applyPayment($this->mercadoPago->getPayment($paymentId));
+    }
+
+    /**
+     * @param  array<string, mixed>  $payment  datos de GET /v1/payments
+     * @return string `paid`, `already_paid` o el motivo por el que no se aplicó
+     */
+    private function applyPayment(array $payment): string
+    {
         $orderId = $this->orderIdFrom($payment['external_reference'] ?? null);
 
         // Pagos de suscripción llegan aquí también; se procesan por su propio tema.
         if ($orderId === null) {
-            return;
+            return 'no_order_reference';
         }
 
-        DB::transaction(function () use ($payment, $orderId): void {
+        return DB::transaction(function () use ($payment, $orderId): string {
             $order = Order::query()->with('package')->lockForUpdate()->find($orderId);
 
-            if ($order === null || $order->kind !== OrderKind::Package || $order->status === OrderStatus::Paid) {
-                return;
+            if ($order === null || $order->kind !== OrderKind::Package) {
+                return 'order_not_found';
+            }
+
+            // Un pago activa a lo más una orden: la de su external_reference
+            // exacta, y sólo si ninguna otra orden lo tiene ya.
+            $paymentId = isset($payment['id']) && is_scalar($payment['id']) ? (string) $payment['id'] : '';
+
+            if ($order->status === OrderStatus::Paid) {
+                return $order->mp_payment_id === $paymentId ? 'already_paid' : 'order_paid_with_another_payment';
+            }
+
+            if ($paymentId === '' || ($payment['external_reference'] ?? null) !== "order:{$order->id}") {
+                return 'reference_mismatch';
+            }
+
+            if (! $this->belongsToOrder($payment, $order)) {
+                Log::warning('billing.mercadopago_payment_not_of_order', ['order_id' => $order->id, 'mp_payment_id' => $paymentId]);
+
+                return 'payment_not_of_order';
+            }
+
+            if ($this->usedByAnotherOrder($paymentId, $order)) {
+                return 'payment_reused';
             }
 
             // Registra el pago (tabla payment) antes de decidir; si no se
@@ -73,26 +166,26 @@ class MercadoPagoWebhookService
             if (in_array($status, ['rejected', 'cancelled', 'refunded', 'charged_back'], true)) {
                 $order->update(['status' => OrderStatus::Failed]);
 
-                return;
+                return 'payment_rejected';
             }
 
             if ($status !== 'approved') {
-                return; // pending / in_process: se espera la siguiente notificación.
+                return 'payment_pending'; // pending / in_process: se espera la siguiente notificación.
             }
 
             if (! $this->amountMatches($order, $payment['transaction_amount'] ?? null, $payment['currency_id'] ?? null)) {
                 Log::warning('billing.mercadopago_amount_mismatch', ['order_id' => $order->id]);
 
-                return;
+                return 'amount_mismatch';
             }
 
             if (! $recorded) {
-                return;
+                return 'payment_not_recorded';
             }
 
             $order->update([
                 'status' => OrderStatus::Paid,
-                'mp_payment_id' => (string) $payment['id'],
+                'mp_payment_id' => $paymentId,
                 'paid_at' => now(),
             ]);
 
@@ -109,12 +202,47 @@ class MercadoPagoWebhookService
                 'start_date' => $start->toDateString(),
                 'end_date' => $this->calendar->periodEnd($start, $order->package->validity_months)->toDateString(),
             ]);
+
+            return 'paid';
         });
+    }
+
+    /**
+     * La external_reference sólo lleva el id de la orden, y ese id se puede
+     * repetir si la tabla orders se vacía: Mercado Pago conserva los pagos
+     * viejos con la misma referencia. Un pago hecho antes de crear la orden,
+     * o cuya metadata es de otra empresa, no es de esta orden.
+     *
+     * @param  array<string, mixed>  $payment
+     */
+    private function belongsToOrder(array $payment, Order $order): bool
+    {
+        $companyId = is_array($payment['metadata'] ?? null) ? ($payment['metadata']['company_id'] ?? null) : null;
+
+        if ($companyId !== null && (! is_scalar($companyId) || (string) $companyId !== (string) $order->company_id)) {
+            return false;
+        }
+
+        $created = $payment['date_created'] ?? null;
+
+        if (! is_string($created) || $created === '' || $order->created_at === null) {
+            return true;
+        }
+
+        // Margen por diferencia de reloj entre este servidor y Mercado Pago.
+        return CarbonImmutable::parse($created)->gte($order->created_at->toImmutable()->subMinutes(self::CLOCK_SKEW_MINUTES));
     }
 
     private function handleAuthorizedPayment(string $authorizedPaymentId): void
     {
-        $charge = $this->mercadoPago->getAuthorizedPayment($authorizedPaymentId);
+        $this->applyAuthorizedPayment($this->mercadoPago->getAuthorizedPayment($authorizedPaymentId));
+    }
+
+    /**
+     * @param  array<string, mixed>  $charge  datos de GET /authorized_payments
+     */
+    private function applyAuthorizedPayment(array $charge): void
+    {
         $preapprovalId = $charge['preapproval_id'] ?? null;
         $payment = is_array($charge['payment'] ?? null) ? $charge['payment'] : [];
         $paymentId = isset($payment['id']) ? (string) $payment['id'] : null;
@@ -135,7 +263,21 @@ class MercadoPagoWebhookService
                 ->lockForUpdate()
                 ->first();
 
-            if ($subscription === null || Order::query()->where('mp_payment_id', $paymentId)->exists()) {
+            if ($subscription === null) {
+                return;
+            }
+
+            // Reintento del mismo cobro: ya está en una orden de este
+            // preapproval. En la orden de otro, se avisa y no se aplica.
+            $existing = Order::query()->where('mp_payment_id', $paymentId)->lockForUpdate()->first();
+
+            if ($existing !== null) {
+                $sameSubscription = $existing->id === $subscription->order_id || $existing->mp_preapproval_id === $preapprovalId;
+
+                if (! $sameSubscription) {
+                    $this->logReusedPayment($paymentId, (int) $subscription->order_id, $existing);
+                }
+
                 return;
             }
 
@@ -326,6 +468,37 @@ class MercadoPagoWebhookService
         return true;
     }
 
+    /**
+     * El pago ya activó otra orden: no se aplica de nuevo (el índice único
+     * de orders.mp_payment_id lo impediría con un 500 y Mercado Pago
+     * reintentaría sin fin). Se avisa para revisarlo a mano.
+     */
+    private function usedByAnotherOrder(string $paymentId, Order $order): bool
+    {
+        $existing = Order::query()
+            ->where('mp_payment_id', $paymentId)
+            ->whereKeyNot($order->id)
+            ->lockForUpdate()
+            ->first();
+
+        if ($existing === null) {
+            return false;
+        }
+
+        $this->logReusedPayment($paymentId, $order->id, $existing);
+
+        return true;
+    }
+
+    private function logReusedPayment(string $paymentId, int $orderId, Order $existing): void
+    {
+        Log::warning('billing.mercadopago_payment_reused', [
+            'mp_payment_id' => $paymentId,
+            'order_id' => $orderId,
+            'existing_order_id' => $existing->id,
+        ]);
+    }
+
     private function orderIdFrom(mixed $externalReference): ?int
     {
         if (! is_string($externalReference) || ! preg_match('/^order:(\d+)$/', $externalReference, $m)) {
@@ -343,7 +516,8 @@ class MercadoPagoWebhookService
 
         // Comparación en centavos: evita errores de punto flotante sin depender de bcmath.
         $sameAmount = (int) round((float) $amount * 100) === (int) round((float) $order->amount * 100);
-        $sameCurrency = $currency === null || strtoupper((string) $currency) === strtoupper($order->currency);
+        // Sin moneda no se puede comparar: no se activa.
+        $sameCurrency = is_string($currency) && strtoupper($currency) === strtoupper($order->currency);
 
         return $sameAmount && $sameCurrency;
     }

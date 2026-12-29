@@ -12,11 +12,13 @@ use App\Infrastructure\Billing\Facturapi\FacturapiOrganizationClient;
 use App\Models\Company;
 use App\Models\FacturapiOrganization;
 use App\Models\FacturapiOrganizationAudit;
+use App\Models\Scopes\CompanyScope;
 use App\Services\Billing\Exceptions\TestKeyOwnerMismatch;
 use App\Services\Billing\FacturapiOrganizationAuditor;
 use App\Services\Billing\FacturapiOrganizationProvisioner;
 use App\Services\Company\UpdateCompanyFiscalDataService;
 use App\Support\Billing\FacturapiUserKey;
+use App\Support\Billing\PacSetupSimulation;
 use App\Support\Registration\OrganizationName;
 use App\Support\Registration\PacSetupState;
 use App\Support\Tenant\CurrentTenant;
@@ -49,6 +51,8 @@ use Throwable;
  * - Rechazo de datos u otro fallo definitivo: failed con un código seguro
  *   (PacSetupState), nunca el mensaje crudo de Facturapi.
  * - Auditoría con source = self_registration.
+ * - Con BILLING_SIMULATE_PAC_SETUP (sólo local/testing) no llama a
+ *   Facturapi: organización "sim_<uuid>" de relleno (simulate()).
  */
 class ProvisionCompanyOrganization implements ShouldQueue
 {
@@ -74,6 +78,14 @@ class ProvisionCompanyOrganization implements ShouldQueue
         $company = Company::query()->find($this->companyId);
 
         if ($company === null || ! $this->shouldRun($company)) {
+            return;
+        }
+
+        // Desarrollo local sin User Key (BILLING_SIMULATE_PAC_SETUP). Una
+        // organización real nunca se reemplaza: con ella sigue el alta normal.
+        if (PacSetupSimulation::enabled() && ! $this->hasRealOrganization($company)) {
+            $this->simulate($company, $tenant, $auditor);
+
             return;
         }
 
@@ -117,6 +129,63 @@ class ProvisionCompanyOrganization implements ShouldQueue
             ]);
             $this->markFailed($company, PacSetupState::UNAVAILABLE);
         }
+    }
+
+    private function hasRealOrganization(Company $company): bool
+    {
+        $organizationId = FacturapiOrganization::withoutGlobalScope(CompanyScope::class)
+            ->where('company_id', $company->id)
+            ->value('organization_id');
+
+        return $organizationId !== null && ! PacSetupSimulation::isSimulatedId($organizationId);
+    }
+
+    /**
+     * Alta simulada: organización "sim_<uuid>" con los datos fiscales de la
+     * empresa y una llave Test de relleno, sin llamar a Facturapi. Si ya
+     * tiene la simulada, la vuelve a usar. Auditoría con source = simulation;
+     * no cuenta contra el tope diario (que sólo cuenta self_registration).
+     */
+    private function simulate(Company $company, CurrentTenant $tenant, FacturapiOrganizationAuditor $auditor): void
+    {
+        $previousTenant = $tenant->id();
+        $tenant->set($company->id);
+
+        try {
+            DB::transaction(function () use ($company, $auditor): void {
+                $source = FacturapiOrganizationAudit::SOURCE_SIMULATION;
+
+                if (! FacturapiOrganization::query()->where('company_id', $company->id)->exists()) {
+                    $organization = new FacturapiOrganization([
+                        'organization_id' => PacSetupSimulation::organizationIdFor($company),
+                        'legal_name' => $company->legal_name,
+                        'legal_trade_name' => $company->trade_name,
+                        'legal_tax_id' => $company->rfc,
+                        'legal_tax_system' => $company->fiscal_regime,
+                        'legal_zip' => $company->postal_code,
+                        'has_certificate' => false,
+                        'has_logo' => false,
+                        'is_production_ready' => false,
+                        'snapshot_at' => now(),
+                    ]);
+                    $organization->company_id = $company->id;
+                    $organization->setTestSecretKey(PacSetupSimulation::TEST_KEY)->save();
+
+                    $auditor->record($company->id, $organization->organization_id, FacturapiOrganizationAuditAction::OrganizationCreated, null, ['simulated' => true], $source);
+                    $auditor->record($company->id, $organization->organization_id, FacturapiOrganizationAuditAction::TestKeyStored, null, ['key_hint' => $organization->test_key_hint], $source);
+                }
+
+                $company->forceFill([
+                    'pac_setup_status' => CompanyPacSetupStatus::Ready,
+                    'pac_setup_error' => null,
+                    'pac_setup_updated_at' => now(),
+                ])->save();
+            });
+        } finally {
+            $previousTenant === null ? $tenant->clear() : $tenant->set($previousTenant);
+        }
+
+        Log::info('self_registration.org_simulated', ['company_id' => $company->id]);
     }
 
     private function shouldRun(Company $company): bool

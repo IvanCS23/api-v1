@@ -27,6 +27,7 @@ use App\Exceptions\Billing\PacOrganizationMismatchException;
 use App\Exceptions\Billing\PacRateLimitException;
 use App\Exceptions\Billing\PacReconciliationRequiredException;
 use App\Exceptions\Billing\PacResourceCanceledException;
+use App\Exceptions\Billing\PacSimulatedOrganizationException;
 use App\Exceptions\Billing\PacUnavailableException;
 use App\Exceptions\Billing\PacUnexpectedEnvironmentException;
 use App\Exceptions\Billing\PacUnexpectedResponseException;
@@ -219,6 +220,12 @@ class InvoicePacActionExceptionResponder
                 422,
                 'PAC_VALIDATION_FAILED',
                 'El proveedor fiscal rechazó los datos de la operación.',
+            ],
+            // Alta simulada: antes que PacConfigurationException, de la que hereda.
+            $error instanceof PacSimulatedOrganizationException => [
+                409,
+                PacSimulatedOrganizationException::CODE,
+                $error->getMessage(),
             ],
             // Fase 6.27: antes que PacConfigurationException, de la que hereda.
             $error instanceof PacOrganizationMismatchException => [

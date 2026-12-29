@@ -48,7 +48,7 @@ Route::get('/login', function () {
 
     return redirect()->away($frontendUrl.'/login');
 });
-Route::post('/login', [AuthController::class, 'login'])->middleware('throttle:10,1');
+Route::post('/login', [AuthController::class, 'login'])->middleware('throttle:login');
 
 // Login social (Google y Microsoft) solo para usuarios Client existentes.
 // El callback entrega un código de un solo uso, atado al navegador con
@@ -59,7 +59,7 @@ Route::get('/auth/{provider}/redirect', [SocialLoginController::class, 'redirect
 Route::get('/auth/{provider}/callback', [SocialLoginController::class, 'callback'])
     ->whereIn('provider', SocialProvider::values())
     ->middleware('throttle:social-login');
-Route::post('/auth/social/exchange', [SocialLoginController::class, 'exchange'])->middleware('throttle:10,1');
+Route::post('/auth/social/exchange', [SocialLoginController::class, 'exchange'])->middleware('throttle:social-exchange');
 
 // Registro de clientes: crea la empresa y su usuario client (con correo o con
 // el ticket del login social) y verifica el correo con el enlace enviado.
@@ -69,7 +69,7 @@ Route::post('/email/verify', [EmailVerificationController::class, 'verify'])->mi
 
 // Webhooks de Mercado Pago: sin autenticación; el controlador valida la firma
 // x-signature y confirma cada recurso consultando la API.
-Route::post('/webhooks/mercadopago', MercadoPagoWebhookController::class)->middleware('throttle:120,1');
+Route::post('/webhooks/mercadopago', MercadoPagoWebhookController::class)->middleware('throttle:mercadopago-webhook');
 
 // Fase 6.32: recuperación de contraseña por correo, sin sesión.
 Route::post('/password/forgot', [PasswordRecoveryController::class, 'forgot'])->middleware('throttle:password-forgot');
@@ -124,8 +124,15 @@ Route::middleware(['auth:api', 'active', 'password.current', 'throttle:120,1'])-
     // Paquetes de timbres y suscripción anual (Mercado Pago). Solo un Client
     // contrata (PackagePurchaseService); la activación llega por webhook.
     Route::get('/billing/packages', [BillingController::class, 'packages']);
-    Route::post('/billing/checkout', [BillingController::class, 'checkout'])->middleware('throttle:10,1');
+    Route::post('/billing/checkout', [BillingController::class, 'checkout'])->middleware('throttle:billing-checkout');
     Route::get('/billing/me', [BillingController::class, 'me']);
+    // Regreso de Mercado Pago: la página de éxito la consulta cada 3 s.
+    Route::post('/billing/orders/{order}/confirm', [BillingController::class, 'confirm'])
+        ->whereNumber('order')
+        ->middleware('throttle:billing-confirm');
+    // Sin external_reference al regresar: revisa las pendientes recientes.
+    Route::post('/billing/orders/confirm-pending', [BillingController::class, 'confirmPending'])
+        ->middleware('throttle:billing-confirm-pending');
     Route::patch('/billing/subscription/auto-renew', [BillingController::class, 'autoRenew']);
     // Pagos de Mercado Pago (tabla payment), solo lectura. Los REP siguen en /payments.
     Route::get('/billing/payment-methods', [BillingPaymentController::class, 'methods']);
@@ -135,7 +142,7 @@ Route::middleware(['auth:api', 'active', 'password.current', 'throttle:120,1'])-
     Route::get('/billing/stamps', [BillController::class, 'stamps']);
     Route::get('/billing/bills', [BillController::class, 'index']);
     // Registro de clientes: "Activar prueba" (sólo client, una vez por empresa).
-    Route::post('/billing/trial/activate', [BillController::class, 'activateTrial'])->middleware('throttle:10,1');
+    Route::post('/billing/trial/activate', [BillController::class, 'activateTrial'])->middleware('throttle:billing-trial');
 
     // User security actions
     Route::patch('/users/{id}/password', [UserSecurityController::class, 'changePassword']);

@@ -22,6 +22,7 @@ use App\Services\Payments\PaymentReceiptNotValidException;
 use App\Services\Payments\PaymentRegistrar;
 use App\Services\Payments\PaymentSummaryMismatchException;
 use App\Support\Billing\InvoicePacActionExceptionResponder;
+use App\Support\Billing\PacSetupSimulation;
 use App\Support\Tenant\CurrentTenant;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -161,6 +162,7 @@ class PaymentController extends Controller
         $this->authorize('update', $payment);
 
         try {
+            PacSetupSimulation::assertCompanyNotSimulated((int) $payment->company_id, $payment->pac_external_id);
             $payment = $this->issuer->issue($payment, $request->user());
         } catch (PaymentNotDraftException $e) {
             return $this->notDraft($e);
@@ -188,7 +190,7 @@ class PaymentController extends Controller
             'motive.in' => 'Un complemento de pago sólo se cancela con los motivos 02 o 03.',
         ]);
 
-        return $this->paymentAction(fn () => $this->canceller->cancel($payment, $data['motive'], $request->user()), 'cancelPayment');
+        return $this->paymentAction($payment, fn () => $this->canceller->cancel($payment, $data['motive'], $request->user()), 'cancelPayment');
     }
 
     /** Fase 6.35 (5): consulta en el PAC el estado de la cancelación del REP. */
@@ -197,12 +199,13 @@ class PaymentController extends Controller
         $payment = Payment::findOrFail($id);
         $this->authorize('update', $payment);
 
-        return $this->paymentAction(fn () => $this->canceller->sync($payment), 'syncPayment');
+        return $this->paymentAction($payment, fn () => $this->canceller->sync($payment), 'syncPayment');
     }
 
-    private function paymentAction(callable $action, string $name): JsonResponse|PaymentResource
+    private function paymentAction(Payment $payment, callable $action, string $name): JsonResponse|PaymentResource
     {
         try {
+            PacSetupSimulation::assertCompanyNotSimulated((int) $payment->company_id, $payment->pac_external_id);
             $payment = $action();
         } catch (PaymentNotIssuedException $e) {
             return response()->json(['message' => $e->getMessage(), 'code' => PaymentNotIssuedException::CODE], 409);
@@ -238,6 +241,7 @@ class PaymentController extends Controller
         }
 
         try {
+            PacSetupSimulation::assertCompanyNotSimulated((int) $payment->company_id, $payment->pac_external_id);
             $provider = $this->resolver->forCompany((int) $payment->company_id);
             $content = $format === 'xml' ? $provider->downloadXml($payment->pac_external_id) : $provider->downloadPdf($payment->pac_external_id);
         } catch (Throwable $e) {

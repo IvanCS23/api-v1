@@ -16,6 +16,8 @@ use App\Models\Subscription;
 use App\Models\SubscriptionStatus;
 use App\Models\User;
 use App\Services\Payments\PaymentService;
+use App\Support\Subscriptions\MercadoPagoBackUrl;
+use App\Support\Subscriptions\MercadoPagoTestPayer;
 use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -23,7 +25,8 @@ use Throwable;
 
 /**
  * Inicia la contratación. No activa nada: la activación ocurre cuando
- * Mercado Pago confirma el pago por webhook (MercadoPagoWebhookService).
+ * Mercado Pago confirma el pago, por webhook o al regresar a la página de
+ * éxito (MercadoPagoWebhookService::confirmOrder()).
  *
  * - Paquete (Básico, Empresario): pago único con Checkout Pro.
  * - Suscripción (Premium): preapproval con cobro cada 12 meses. A lo más
@@ -88,9 +91,11 @@ class PackagePurchaseService
                     'unit_price' => (float) $package->price,
                     'currency_id' => $package->currency,
                 ]],
-                'payer' => ['email' => $user->email],
+                ...$this->preferencePayer($user),
                 'external_reference' => "order:{$order->id}",
-                'notification_url' => config('services.mercadopago.notification_url'),
+                // Vuelve en el pago: se compara con la empresa de la orden.
+                'metadata' => ['order_id' => $order->id, 'company_id' => $order->company_id],
+                ...$this->notificationUrl(),
                 'back_urls' => [
                     'success' => config('services.mercadopago.back_url'),
                     'pending' => config('services.mercadopago.back_url'),
@@ -112,6 +117,11 @@ class PackagePurchaseService
      */
     private function startSubscription(User $user, Package $package): array
     {
+        // Antes de crear la orden: con estos datos Mercado Pago rechaza el
+        // preapproval y sólo quedaría una orden fallida.
+        $backUrl = $this->subscriptionBackUrl();
+        $payerEmail = $this->preapprovalPayerEmail($user);
+
         [$subscription, $order] = DB::transaction(function () use ($user, $package): array {
             // Dos clients de la empresa a la vez: la fila de la empresa
             // ordena sus checkouts (aunque todavía no haya suscripciones).
@@ -164,8 +174,8 @@ class PackagePurchaseService
             $preapproval = $this->mercadoPago->createPreapproval([
                 'reason' => "FacturaPro - {$package->name} (anual, timbres ilimitados)",
                 'external_reference' => "sub:{$subscription->id}",
-                'payer_email' => $user->email,
-                'back_url' => config('services.mercadopago.back_url'),
+                'payer_email' => $payerEmail,
+                'back_url' => $backUrl,
                 'auto_recurring' => [
                     'frequency' => $package->validity_months,
                     'frequency_type' => 'months',
@@ -195,9 +205,89 @@ class PackagePurchaseService
      */
     private function autoReturn(): array
     {
-        return str_starts_with((string) config('services.mercadopago.back_url'), 'https://')
+        $backUrl = config('services.mercadopago.back_url');
+
+        return MercadoPagoBackUrl::subscriptionProblem(is_string($backUrl) ? $backUrl : null) === null
             ? ['auto_return' => 'approved']
             : [];
+    }
+
+    /**
+     * Sin URL Mercado Pago no avisa del pago: se activa al regresar o al
+     * abrir los planes (confirm-pending). Se registra para notarlo.
+     *
+     * @return array{notification_url?: string}
+     */
+    private function notificationUrl(): array
+    {
+        $url = config('services.mercadopago.notification_url');
+
+        if (blank($url)) {
+            Log::warning('billing.mercadopago_notification_url_missing', [
+                'hint' => 'Define MERCADOPAGO_NOTIFICATION_URL (https pública) para recibir el webhook.',
+            ]);
+
+            return [];
+        }
+
+        return ['notification_url' => (string) $url];
+    }
+
+    /**
+     * Pagador de Checkout Pro: el usuario, o el comprador de prueba en local
+     * y testing (sin él no se manda y el comprador lo escribe en Mercado Pago).
+     *
+     * @return array{payer?: array{email: string}}
+     */
+    private function preferencePayer(User $user): array
+    {
+        $email = MercadoPagoTestPayer::payerEmailFor($user, (string) app()->environment());
+
+        return $email === null ? [] : ['payer' => ['email' => $email]];
+    }
+
+    /**
+     * El preapproval exige payer_email: en local y testing sin comprador de
+     * prueba no se puede contratar Premium.
+     *
+     * @throws BillingException
+     */
+    private function preapprovalPayerEmail(User $user): string
+    {
+        $email = MercadoPagoTestPayer::payerEmailFor($user, (string) app()->environment());
+
+        if ($email === null) {
+            Log::warning('billing.mercadopago_test_payer_missing', [
+                'environment' => (string) app()->environment(),
+                'hint' => 'Define MERCADOPAGO_TEST_PAYER_EMAIL con el correo del comprador de prueba del sandbox.',
+            ]);
+
+            throw new BillingException('test_payer_missing');
+        }
+
+        return $email;
+    }
+
+    /**
+     * @throws BillingException
+     */
+    private function subscriptionBackUrl(): string
+    {
+        $backUrl = config('services.mercadopago.back_url');
+        $problem = MercadoPagoBackUrl::subscriptionProblem(is_string($backUrl) ? $backUrl : null);
+
+        if ($problem !== null) {
+            // La URL de regreso no es secreta: se registra para corregirla.
+            Log::warning('billing.mercadopago_back_url_invalid', [
+                'back_url' => is_string($backUrl) ? $backUrl : null,
+                'reason' => $problem,
+                'hint' => 'MERCADOPAGO_BACK_URL debe ser una URL https pública para la suscripción anual.',
+            ]);
+
+            throw new BillingException('back_url_invalid');
+        }
+
+        return trim((string) $backUrl);
     }
 
     private function isAbandoned(Subscription $pending): bool
